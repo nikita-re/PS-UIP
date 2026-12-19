@@ -1,16 +1,4 @@
-/* psuipc/csrc/sampler.c
- * =====================
- *
- * C port of psuipc/fast_sampler.py `_gibbs`, statistically equivalent to the
- * numba ("fast") backend. Single exported function `gibbs`. Dense linear algebra
- * (Cholesky + triangular solves) for the small q x q SPD system is implemented
- * locally; q <= 8. RNG is xoshiro256** seeded by splitmix64.
- *
- * The math, adaptation schedule, prior construction, PG augmentation, sigma MH,
- * M MH and Dirichlet-RW w MH mirror fast_sampler.py line for line. Bit-identical
- * RNG is NOT expected; statistical equivalence within Monte Carlo error IS.
- */
-
+/* Joint current-trial sampler with a Gaussian or Student-t intercept. */
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -29,7 +17,7 @@
 #define PI M_PI
 #define TRUNC 0.64
 #define QMAX 8
-#define NSWEEP 8
+
 
 /* --------------------------------------------------------------------------- */
 /* RNG: xoshiro256** seeded by splitmix64.                                      */
@@ -275,14 +263,11 @@ static void chol_solve(const double *L, const double *b, double *x,
 /* --------------------------------------------------------------------------- */
 /* The exported Gibbs sampler.                                                  */
 /* --------------------------------------------------------------------------- */
-EXPORT void gibbs(const double *D, const double *y, int n, int q,
-                  int is_binary, int has_uip, int K,
-                  const double *muC, const double *I_U, const double *gamma,
-                  double M_lo, double M_hi,
-                  double beta0_mean0, double beta0_prec0,
-                  double weak_theta_var, double b_var,
-                  int n_draws, int n_tune, unsigned long long seed,
-                  double *theta_out, double *M_out, double *w_out) {
+EXPORT void gibbs_v2(const double *D, const double *y, int n, int q,
+                     int is_binary, double beta0_mean0, double beta0_prec0,
+                     double prior_df, double weak_theta_var, double b_var,
+                     int n_draws, int n_tune, unsigned long long seed,
+                     double *theta_out) {
     rng_t rng;
     rng_seed(&rng, (uint64_t)seed);
 
@@ -355,41 +340,15 @@ EXPORT void gibbs(const double *D, const double *y, int n, int q,
         if (sigma < 1e-2) sigma = 1e-2;
     }
 
-    /* w init = gamma / sum(gamma); M init = mid. */
-    double *w = (double *)malloc(sizeof(double) * (K > 0 ? K : 1));
-    double *wp = (double *)malloc(sizeof(double) * (K > 0 ? K : 1));
-    double *a_prop = (double *)malloc(sizeof(double) * (K > 0 ? K : 1));
-    double *a_back = (double *)malloc(sizeof(double) * (K > 0 ? K : 1));
-    {
-        double gsum = 0.0;
-        for (int k = 0; k < K; k++) gsum += gamma[k];
-        for (int k = 0; k < K; k++) w[k] = gamma[k] / gsum;
-    }
-    double M = 0.5 * (M_lo + M_hi);
-    if (M > M_hi) M = M_hi;
-    if (M < M_lo) M = M_lo;
-
-    /* Adaptive RW step sizes. */
-    double step_sig = 0.2, step_M = 0.5, conc_w = 200.0;
-    double acc_sig = 0.0, acc_M = 0.0, acc_w = 0.0, tot = 0.0;
-
-    for (int k = 0; k < K; k++) w_out[k] = 0.0;
-
+    double step_sig = 0.2, acc_sig = 0, tot = 0;
     int total = n_tune + n_draws;
     for (int it = 0; it < total; it++) {
-        /* ---- beta0 prior from (w, M) ---- */
-        if (has_uip) {
-            double sW = 0.0, muW = 0.0;
-            for (int k = 0; k < K; k++) {
-                sW += w[k] * I_U[k];
-                muW += w[k] * muC[k];
-            }
-            P0[0] = M * sW;
-            m0[0] = muW;
-        } else {
-            P0[0] = beta0_prec0;
-            m0[0] = beta0_mean0;
-        }
+        double delta = phi[0] - beta0_mean0;
+        double tau = prior_df > 0 ?
+            2 * rng_gamma(&rng, (prior_df + 1) / 2) /
+            (prior_df + beta0_prec0 * delta * delta) : 1;
+        P0[0] = beta0_prec0 * tau;
+        m0[0] = beta0_mean0;
 
         /* ---- phi update (Gaussian block) ---- */
         if (is_binary) {
@@ -462,72 +421,6 @@ EXPORT void gibbs(const double *D, const double *y, int n, int q,
             }
         }
 
-        /* ---- M and w updates (UIP only). NSWEEP inner sweeps. ---- */
-        double b0 = phi[0];
-        int nsw = has_uip ? NSWEEP : 0;
-        for (int sweep = 0; sweep < nsw; sweep++) {
-            double sW = 0.0, muW = 0.0;
-            for (int k = 0; k < K; k++) {
-                sW += w[k] * I_U[k];
-                muW += w[k] * muC[k];
-            }
-            double d2 = (b0 - muW) * (b0 - muW);
-            /* M: target 1.5*logM - 0.5*M*sW*d2, truncated (M_lo, M_hi) */
-            double lM = log(M);
-            double lM_p = lM + step_M * rng_normal(&rng);
-            double Mp = exp(lM_p);
-            if (M_lo < Mp && Mp < M_hi) {
-                double cur = 1.5 * lM - 0.5 * M * sW * d2;
-                double prop = 1.5 * lM_p - 0.5 * Mp * sW * d2;
-                if (log(rng_uniform(&rng) + 1e-300) < prop - cur) {
-                    M = Mp;
-                    if (it < n_tune) acc_M += 1.0;
-                }
-            }
-
-            /* w: Dirichlet RW proposal, target Dir(gamma)*N(beta0|muW,1/(M sW)) */
-            if (K >= 2) {
-                for (int k = 0; k < K; k++) a_prop[k] = conc_w * w[k] + 1e-6;
-                double gtot = 0.0;
-                for (int k = 0; k < K; k++) {
-                    wp[k] = rng_gamma(&rng, a_prop[k]);
-                    gtot += wp[k];
-                }
-                for (int k = 0; k < K; k++) wp[k] = wp[k] / gtot;
-                double sWp = 0.0, muWp = 0.0;
-                for (int k = 0; k < K; k++) {
-                    sWp += wp[k] * I_U[k];
-                    muWp += wp[k] * muC[k];
-                }
-                double lt_cur = 0.0, lt_prop = 0.0;
-                for (int k = 0; k < K; k++) {
-                    lt_cur += (gamma[k] - 1.0) * log(w[k] + 1e-300);
-                    lt_prop += (gamma[k] - 1.0) * log(wp[k] + 1e-300);
-                }
-                double precc = M * sW;
-                double precp = M * sWp;
-                lt_cur += 0.5 * log(precc) - 0.5 * precc * (b0 - muW) * (b0 - muW);
-                lt_prop += 0.5 * log(precp) - 0.5 * precp * (b0 - muWp) * (b0 - muWp);
-                /* proposal correction q(w|wp)/q(wp|w), Dirichlet densities */
-                for (int k = 0; k < K; k++) a_back[k] = conc_w * wp[k] + 1e-6;
-                double lq_fwd = 0.0, lq_bwd = 0.0, sfa = 0.0, sba = 0.0;
-                for (int k = 0; k < K; k++) {
-                    sfa += a_prop[k];
-                    sba += a_back[k];
-                }
-                lq_fwd += lgamma(sfa);
-                lq_bwd += lgamma(sba);
-                for (int k = 0; k < K; k++) {
-                    lq_fwd += -lgamma(a_prop[k]) + (a_prop[k] - 1.0) * log(wp[k] + 1e-300);
-                    lq_bwd += -lgamma(a_back[k]) + (a_back[k] - 1.0) * log(w[k] + 1e-300);
-                }
-                if (log(rng_uniform(&rng) + 1e-300) < (lt_prop - lt_cur) + (lq_bwd - lq_fwd)) {
-                    for (int k = 0; k < K; k++) w[k] = wp[k];
-                    if (it < n_tune) acc_w += 1.0;
-                }
-            }
-        }
-
         /* ---- adapt during warmup ---- */
         if (it < n_tune) {
             tot += 1.0;
@@ -536,37 +429,14 @@ EXPORT void gibbs(const double *D, const double *y, int n, int q,
                     double ar = acc_sig / tot;
                     step_sig *= (ar > 0.4) ? 1.15 : ((ar < 0.25) ? 0.85 : 1.0);
                 }
-                if (has_uip) {
-                    double denom = tot * NSWEEP;
-                    double arM = acc_M / denom;
-                    step_M *= (arM > 0.4) ? 1.15 : ((arM < 0.25) ? 0.85 : 1.0);
-                    if (K >= 2) {
-                        double arw = acc_w / denom;
-                        if (arw > 0.4) {
-                            conc_w = (conc_w * 0.8 < 8000.0) ? conc_w * 0.8 : 8000.0;
-                        } else if (arw < 0.2) {
-                            conc_w = (conc_w * 1.25 > 20.0) ? conc_w * 1.25 : 20.0;
-                        }
-                    }
-                }
-                acc_sig = 0.0;
-                acc_M = 0.0;
-                acc_w = 0.0;
+                acc_sig = 0;
                 tot = 0.0;
             }
         } else {
             int i_store = it - n_tune;
             theta_out[i_store] = phi[1];
-            M_out[i_store] = M;
-            for (int k = 0; k < K; k++) w_out[k] += w[k];
         }
     }
-
-    if (n_draws > 0) {
-        for (int k = 0; k < K; k++) w_out[k] /= n_draws;
-    }
-
     free(DtD); free(Dty); free(kappa);
     free(omega); free(eta);
-    free(w); free(wp); free(a_prop); free(a_back);
 }

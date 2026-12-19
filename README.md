@@ -1,39 +1,37 @@
-# PS-UIP: Propensity-Score-Calibrated Unit Information Prior
+# PS-UIP / rPS-UIP: Robust Propensity-Score-Calibrated Unit Information Prior
 
 ## 1. Repository Overview
 
-This repository provides the reference Python and C implementation for **PS-UIP** (*A propensity-score-calibrated unit information prior for borrowing from multiple external control sources in randomized clinical trials*), a two-stage empirical Bayes framework for augmenting the control arm of a randomized controlled trial with patient-level data from multiple historical or external control sources.
+This repository provides the reference Python and C11 implementation for **PS-UIP** and its heavy-tailed Student-$t$ extension **rPS-UIP** (*A robust propensity-score-calibrated unit information prior for borrowing from multiple external control sources in randomized clinical trials*), a three-stage empirical Bayes framework for augmenting the control arm of a randomized controlled trial with patient-level external controls.
 
-PS-UIP separates covariate alignment from outcome-conflict attenuation before joint regression modeling:
+1. **Stage 1 (Moment-calibrated covariate transport and sandwich summary):** Study-membership propensity-score screening defines common covariate support, ridge-stabilized entropy balancing aligns first and marginal second covariate moments within numerical tolerance (falling back sequentially to first-moment balance and winsorized membership-odds weights when needed), and fixed-weight HC3 (continuous) or weakly $L_2$-penalized logistic (binary) sandwich estimation quantifies transported intercept uncertainty.
+2. **Stage 2 (Conflict-screened two-resolution discounting):** Control-only summaries are compared at the concurrent-control covariate mean via source-specific ($T_k \to \rho_k$) and conflict-screened pooled ($T_g \to \rho_g$) discrepancies using a fixed-weight plug-in working pooled variance, assigning $\rho_k^\star = \min(\rho_k, \rho_g)$.
+3. **Stage 3 (Precision-capped and heavy-tailed unit prior):** Working borrowed precision is capped at a prespecified multiple $\gamma$ of concurrent-control precision ($P_H \le \gamma \hat s_0^{-2}$), and rPS-UIP places a Student-$t_3$ scale-mixture prior on the centered control intercept $\beta_0$. The concurrent treatment arm enters only in the final joint likelihood.
 
-1. **Stage 1 (Propensity-score covariate transport):** Study-membership propensity-score weighting aligns each external control source with the concurrent-control covariate distribution, summarizing retained design-stage information via the Kish effective sample size $m_k$ and empirical propensity-score overlap $r_k$.
-2. **Stage 2 (Control-only conflict discounting):** Covariate-adjusted control summaries are compared at the concurrent-control covariate mean using both per-source ($T_k \to \rho_k$) and pooled ($T_g \to \rho_g$) discrepancy statistics, assigning $\rho_k^\star = \min(\rho_k, \rho_g)$. The concurrent treatment arm is excluded from both stages.
-3. **Unit information prior assembly:** Each source contributes $M_k = m_k r_k \rho_k^\star$ calibrated information units to the centered control intercept $\beta_0$, bounded deterministically by $0 \le M = \sum_k M_k \le \sum_k n_k$.
-
-The repository is organized as a compact, code-only three-script layout:
+The repository uses a compact, code-only three-script layout:
 
 ```text
 PS-UIP/
-├── methods.py              # Self-contained scikit-learn-style estimators + C/Python blocked Gibbs backend
-├── run_studies.py          # Unified CLI for simulations, sweeps, sensitivity analyses, and ACTG175
-├── build_paper_assets.py   # Generates publication-grade LaTeX tables and PDF/PNG figures from saved CSVs
+├── methods.py              # Self-contained scikit-learn-style estimators (rPS-UIP, PS-UIP, benchmarks) + C11/Numba Gibbs backend
+├── run_studies.py          # Unified CLI for simulations, sweeps, sensitivity, MCMC audit, size calibration, and ACTG175
+├── build_paper_assets.py   # Generates publication-grade LaTeX tables and vector PDF/PNG figures from saved CSVs
 ├── csrc/
-│   ├── sampler.c           # C11 blocked Gibbs and Polya-Gamma sampler
+│   ├── sampler.c           # C11 blocked Gibbs, Polya-Gamma, and Student-t scale-mixture sampler
 │   └── build.sh            # Shared-library build script (-O3 -Wall)
-├── requirements.txt        # Minimal Python dependencies
+├── requirements.txt        # Python package dependencies
 ├── LICENSE                 # MIT License
 └── README.md
 ```
 
-Manuscript source files and local simulation outputs (`results/`, `runs/`, `paper/`) are excluded from version control and generated locally when running the scripts below.
+Manuscript source files, compiled binaries, and generated simulation outputs (`results/`, `data/`, `paper_assets/`) are excluded from version control and generated locally when running the commands below.
 
-## 2. Quick Start: Calling PS-UIP in a New Study
+## 2. Quick Start: Calling rPS-UIP in a New Study
 
-`methods.py` is fully self-contained and can be copied directly into an external project. Both PS-UIP and all study-specific benchmark comparators implement a scikit-learn-compatible estimator interface (`BaseEstimator` with `.fit()`):
+`methods.py` is self-contained and implements scikit-learn-compatible estimators (`BaseEstimator` with `.fit()`), including `RPSUIPEstimator` (recommended Student-$t_3$ default) and `PSUIPEstimator` (Gaussian):
 
 ```python
 import numpy as np
-from methods import PSUIPEstimator
+from methods import RPSUIPEstimator
 
 rng = np.random.default_rng(42)
 
@@ -43,7 +41,7 @@ Z_cur = np.r_[np.ones(100), np.zeros(100)]
 beta = np.array([0.5, 0.4, 0.3, 0.2, 0.2, 0.1])
 Y_cur = 0.4 * Z_cur + X_cur @ beta + rng.normal(size=200)
 
-# Two external control sources (each with covariates X and control outcomes Y)
+# External control sources (one compatible, one negatively drifted)
 historical_sources = [
     {"X": rng.normal(loc=0.2, size=(120, 6)), "Y": None},
     {"X": rng.normal(loc=0.5, size=(120, 6)), "Y": None},
@@ -51,44 +49,54 @@ historical_sources = [
 historical_sources[0]["Y"] = historical_sources[0]["X"] @ beta + rng.normal(size=120)
 historical_sources[1]["Y"] = -0.6 + historical_sources[1]["X"] @ beta + rng.normal(size=120)
 
-est = PSUIPEstimator(outcome="continuous", rho_c=1.0, draws=600, tune=300, random_state=7)
+est = RPSUIPEstimator(outcome="continuous", rho_c=1.0, cap_ratio=1.5, prior_df=3.0,
+                      draws=600, tune=300, chains=2, random_state=7)
 est.fit(X_cur, Z_cur, Y_cur, historical_sources=historical_sources)
 
 print(f"Posterior mean theta: {est.theta_mean_:.3f}, 95% CrI: {est.ci_}")
-print(f"Pr(theta > 0 | data): {est.prob_superiority_:.3f}, Borrowed units M: {est.M_:.1f}")
+print(f"Pr(theta > 0 | data): {est.prob_superiority_:.3f}, M: {est.M_:.1f}, R-hat: {est.rhat_:.4f}")
 ```
 
-`PSUIPEstimator` defaults to `backend="auto"`, using the compiled C11 sampler when available and falling back automatically to the Numba/Python blocked Gibbs sampler otherwise. To compile the optional C extension:
-
-```bash
-bash csrc/build.sh
-```
+For standalone calls to `RPSUIPEstimator` and `PSUIPEstimator`, `backend="auto"` uses the compiled C11 shared library when present in `csrc/` (or pointed to by `PSUIP_CSAMPLER_LIB`) and falls back automatically to the Numba/Python blocked Gibbs sampler otherwise.
 
 ## 3. Reproducing All Simulations, Applications, and Figures Locally
 
-Install the required Python packages (Python 3.10+):
+### Prerequisites
+
+1. **Python 3.10+** with packages listed in `requirements.txt`:
 
 ```bash
 pip install -r requirements.txt
 ```
 
-Verify algebraic invariants, estimator APIs, and C-versus-Python sampler parity:
+2. **C11 compiler (`gcc` or `clang`)** to build the shared sampler library, which is **required** for `methods.py --verify` (C11-versus-Numba parity checks) and `run_studies.py`:
+
+```bash
+bash csrc/build.sh
+```
+
+3. **LaTeX distribution (TeX Live or MiKTeX with `pdflatex`, `elsarticle`, `tikz`, `standalone`, and `booktabs`)** plus `pymupdf` (included in `requirements.txt`) if regenerating the vector architecture schematic (`fig_architecture.pdf`) via `build_paper_assets.py`.
+4. **ACTG175 dataset (`data/actg175.csv`):** Obtain the publicly available de-identified `ACTG175` table from the CRAN R package `speff2trial` (version `>= 1.0.5`, `write.csv(speff2trial::ACTG175, "data/actg175.csv", row.names = FALSE)`) before running the `--application` or `--all` study modes.
+
+### Verification and Full Reproduction
+
+Verify algebraic invariants, estimator APIs, multi-chain diagnostics, binary numerical guards, and C11-versus-Numba parity:
 
 ```bash
 python methods.py --verify
 ```
 
-Run a fast end-to-end smoke check (under 15 seconds):
+Run a lightweight primary-study smoke check (reduced Monte Carlo replicates, primary simulation grid only):
 
 ```bash
 python run_studies.py --quick --out-dir results
 ```
 
-Reproduce the full Monte Carlo grids, conflict-magnitude sweep, component comparison, smaller concurrent-control design point, discount sensitivity study, and ACTG175 constructed borrowing illustration:
+Reproduce the full $R = 1000$ simulation grids, drift sweep, sensitivity study, four-chain MCMC convergence audit, independent-null size calibration, and continuous/binary ACTG175 illustrations:
 
 ```bash
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
-python run_studies.py --all --out-dir results
+python run_studies.py --all --out-dir results --actg-csv data/actg175.csv
 ```
 
 Generate all publication-grade LaTeX tables and vector PDF/300-DPI PNG figures locally from the saved CSV outputs:
@@ -97,8 +105,6 @@ Generate all publication-grade LaTeX tables and vector PDF/300-DPI PNG figures l
 python build_paper_assets.py --outputs-dir results --app-dir results --out-dir paper_assets
 ```
 
-Individual study blocks can also be run selectively via `--primary`, `--second-cell`, `--ablation`, `--sweep`, `--sensitivity`, and `--application` in `run_studies.py`.
-
 ## 4. Contact, Citation, and License
 
 **Authors:** Hengtao Zhang, Yuanke Qu, and Xiaoya Xu (`xuxiaoya@szpu.edu.cn`).
@@ -106,9 +112,9 @@ Individual study blocks can also be run selectively via `--primary`, `--second-c
 If you use this software in your research, please cite:
 
 ```bibtex
-@article{zhang2026psuip,
+@article{zhang2026rpsuip,
   author  = {Zhang, Hengtao and Qu, Yuanke and Xu, Xiaoya},
-  title   = {A propensity-score-calibrated unit information prior for borrowing from multiple external control sources in randomized clinical trials},
+  title   = {A robust propensity-score-calibrated unit information prior for borrowing from multiple external control sources in randomized clinical trials},
   journal = {Contemporary Clinical Trials},
   year    = {2026},
   note    = {Submitted manuscript}
