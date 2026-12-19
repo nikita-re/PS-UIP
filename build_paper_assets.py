@@ -27,9 +27,9 @@ import pandas as pd
 from PIL import Image
 
 
-ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_RESULTS = ROOT / "CCT_docs" / "results_v2"
-DEFAULT_DOCS = ROOT / "CCT_docs"
+ROOT = Path(__file__).resolve().parent
+DEFAULT_RESULTS = ROOT / "results"
+DEFAULT_DOCS = ROOT / "paper_assets"
 SCENARIOS = ["I", "R1", "R2", "S1", "S2", "S3", "S4", "S5"]
 OUTCOMES = ["continuous", "binary"]
 

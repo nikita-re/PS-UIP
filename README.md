@@ -76,7 +76,7 @@ bash csrc/build.sh
 ```
 
 3. **LaTeX distribution (TeX Live or MiKTeX with `pdflatex`, `elsarticle`, `tikz`, `standalone`, and `booktabs`)** plus `pymupdf` (included in `requirements.txt`) if regenerating the vector architecture schematic (`fig_architecture.pdf`) via `build_paper_assets.py`.
-4. **ACTG175 dataset (`data/actg175.csv`):** Obtain the publicly available de-identified `ACTG175` table from the CRAN R package `speff2trial` (version `>= 1.0.5`, `write.csv(speff2trial::ACTG175, "data/actg175.csv", row.names = FALSE)`) before running the `--application` or `--all` study modes.
+4. **ACTG175 dataset (`data/ACTG175.txt`):** Obtain the publicly available de-identified `ACTG175` table from the CRAN R package `speff2trial` (version `>= 1.0.5`, `write.table(speff2trial::ACTG175, "data/ACTG175.txt", row.names = FALSE)`) before running the `--application` or `--all` study modes.
 
 ### Verification and Full Reproduction
 
@@ -96,7 +96,7 @@ Reproduce the full $R = 1000$ simulation grids, drift sweep, sensitivity study, 
 
 ```bash
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
-python run_studies.py --all --out-dir results --actg-csv data/actg175.csv
+python run_studies.py --all --out-dir results --data-path data/ACTG175.txt
 ```
 
 Generate all publication-grade LaTeX tables and vector PDF/300-DPI PNG figures locally from the saved CSV outputs:
