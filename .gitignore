@@ -1,0 +1,14 @@
+results/
+runs/
+paper/
+CCT_docs/
+JBS_docs/
+*.dll
+*.so
+__pycache__/
+*.csv
+*.pdf
+*.png
+ACTG175.txt
+*.pyc
+.ruff_cache/

@@ -1,179 +1,118 @@
-# PS-UIP: A Propensity-Score-Calibrated Unit Information Prior
+# PS-UIP: Propensity-Score-Calibrated Unit Information Prior
 
-This repository contains the implementation and reproducibility code for PS-UIP, a
-Bayesian dynamic-borrowing method for augmenting the control arm of a current
-randomized trial with multiple historical control sources.
+## 1. Repository Overview
 
-PS-UIP constructs a unit information prior for the current-control parameter in two
-stages. The design stage uses baseline covariates to transport each historical source
-toward the current-control covariate distribution and quantifies its effective sample
-size and overlap. The conflict stage compares transported historical and current
-control outcomes and reduces borrowing when they disagree. Historical summaries are
-treated as candidate information rather than assumed to be exactly exchangeable with
-the current controls.
+This repository provides the reference Python and C implementation for **PS-UIP** (*A propensity-score-calibrated unit information prior for borrowing from multiple external control sources in randomized clinical trials*), a two-stage empirical Bayes framework for augmenting the control arm of a randomized controlled trial with patient-level data from multiple historical or external control sources.
 
-For source `k`, the borrowed information is
+PS-UIP separates covariate alignment from outcome-conflict attenuation before joint regression modeling:
+
+1. **Stage 1 (Propensity-score covariate transport):** Study-membership propensity-score weighting aligns each external control source with the concurrent-control covariate distribution, summarizing retained design-stage information via the Kish effective sample size $m_k$ and empirical propensity-score overlap $r_k$.
+2. **Stage 2 (Control-only conflict discounting):** Covariate-adjusted control summaries are compared at the concurrent-control covariate mean using both per-source ($T_k \to \rho_k$) and pooled ($T_g \to \rho_g$) discrepancy statistics, assigning $\rho_k^\star = \min(\rho_k, \rho_g)$. The concurrent treatment arm is excluded from both stages.
+3. **Unit information prior assembly:** Each source contributes $M_k = m_k r_k \rho_k^\star$ calibrated information units to the centered control intercept $\beta_0$, bounded deterministically by $0 \le M = \sum_k M_k \le \sum_k n_k$.
+
+The repository is organized as a compact, code-only three-script layout:
 
 ```text
-M_k = m_k * r_k * rho_k_star,
-M   = sum_k M_k,
+PS-UIP/
+├── methods.py              # Self-contained scikit-learn-style estimators + C/Python blocked Gibbs backend
+├── run_studies.py          # Unified CLI for simulations, sweeps, sensitivity analyses, and ACTG175
+├── build_paper_assets.py   # Generates publication-grade LaTeX tables and PDF/PNG figures from saved CSVs
+├── csrc/
+│   ├── sampler.c           # C11 blocked Gibbs and Polya-Gamma sampler
+│   └── build.sh            # Shared-library build script (-O3 -Wall)
+├── requirements.txt        # Minimal Python dependencies
+├── LICENSE                 # MIT License
+└── README.md
 ```
 
-where `m_k` is the effective sample size after weighting, `r_k` measures covariate
-overlap, and `rho_k_star` is the final conflict discount. The bound
-`M <= sum_k n_k` limits the amount borrowed but does not provide uniform type-I error
-control. Operating characteristics should therefore be evaluated for the intended
-trial design.
+Manuscript source files and local simulation outputs (`results/`, `runs/`, `paper/`) are excluded from version control and generated locally when running the scripts below.
 
-## Installation
+## 2. Quick Start: Calling PS-UIP in a New Study
 
-Python 3.10 or later is recommended.
+`methods.py` is fully self-contained and can be copied directly into an external project. Both PS-UIP and all study-specific benchmark comparators implement a scikit-learn-compatible estimator interface (`BaseEstimator` with `.fit()`):
+
+```python
+import numpy as np
+from methods import PSUIPEstimator
+
+rng = np.random.default_rng(42)
+
+# Current two-arm trial: n_T = 100 treated, n_C = 100 controls, p = 6 covariates
+X_cur = rng.normal(size=(200, 6))
+Z_cur = np.r_[np.ones(100), np.zeros(100)]
+beta = np.array([0.5, 0.4, 0.3, 0.2, 0.2, 0.1])
+Y_cur = 0.4 * Z_cur + X_cur @ beta + rng.normal(size=200)
+
+# Two external control sources (each with covariates X and control outcomes Y)
+historical_sources = [
+    {"X": rng.normal(loc=0.2, size=(120, 6)), "Y": None},
+    {"X": rng.normal(loc=0.5, size=(120, 6)), "Y": None},
+]
+historical_sources[0]["Y"] = historical_sources[0]["X"] @ beta + rng.normal(size=120)
+historical_sources[1]["Y"] = -0.6 + historical_sources[1]["X"] @ beta + rng.normal(size=120)
+
+est = PSUIPEstimator(outcome="continuous", rho_c=1.0, draws=600, tune=300, random_state=7)
+est.fit(X_cur, Z_cur, Y_cur, historical_sources=historical_sources)
+
+print(f"Posterior mean theta: {est.theta_mean_:.3f}, 95% CrI: {est.ci_}")
+print(f"Pr(theta > 0 | data): {est.prob_superiority_:.3f}, Borrowed units M: {est.M_:.1f}")
+```
+
+`PSUIPEstimator` defaults to `backend="auto"`, using the compiled C11 sampler when available and falling back automatically to the Numba/Python blocked Gibbs sampler otherwise. To compile the optional C extension:
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
+bash csrc/build.sh
 ```
 
-On Windows PowerShell, activate the environment with:
+## 3. Reproducing All Simulations, Applications, and Figures Locally
 
-```powershell
-.venv\Scripts\Activate.ps1
-```
-
-## Repository structure
-
-```text
-config.py                 Simulation coefficients and method settings
-psuipc/
-  dgm.py                  Data-generating mechanisms
-  stage1.py               Membership-score transport and overlap summaries
-  methods.py              PS-UIP and benchmark methods
-  fast_sampler.py         Numba Gibbs and Polya-Gamma sampler
-  c_backend.py            Interface to the optional compiled C sampler
-  csrc/sampler.c          C implementation of the Gibbs sampler
-  run.py                  Main operating-characteristic simulations
-  sweep.py                Conflict-magnitude sweep
-  sensitivity.py          Discount sensitivity analysis
-  application.py          ACTG175 illustration
-  outputs/                Tracked summary CSV files
-scripts/run_server.sh     Full simulation driver
-```
-
-The repository tracks compact summary CSV files. Replicate-level `psuipc_raw*.csv`
-files are generated locally and excluded from version control.
-
-## Methods included
-
-| Method | Description |
-|---|---|
-| `no_borrowing` | Current randomized trial only |
-| `pooling` | Current and historical controls pooled without dynamic discounting |
-| `standard_uip` | Unit information prior using all available historical information |
-| `ps_power_prior` | Propensity-score-adjusted power-prior comparator |
-| `ps_uip_c` | Proposed PS-UIP |
-| `ps_uip_psonly` | PS-UIP ablation without the aggregate conflict factor |
-| `ps_sam` | Matched self-adapting mixture comparator |
-
-## Reproducing the numerical studies
-
-Run commands from the repository root. Fixed seeds are defined by each driver, and
-single-threaded BLAS is recommended for reproducible parallel execution.
+Install the required Python packages (Python 3.10+):
 
 ```bash
-export OMP_NUM_THREADS=1
-export OPENBLAS_NUM_THREADS=1
-export MKL_NUM_THREADS=1
-export NUMEXPR_NUM_THREADS=1
+pip install -r requirements.txt
 ```
 
-Main operating-characteristic simulations:
+Verify algebraic invariants, estimator APIs, and C-versus-Python sampler parity:
 
 ```bash
-python -m psuipc.run --reps 1000 --n-jobs -1
+python methods.py --verify
 ```
 
-Conflict-magnitude sweep:
+Run a fast end-to-end smoke check (under 15 seconds):
 
 ```bash
-python -m psuipc.sweep --reps 1000 --n-jobs -1
+python run_studies.py --quick --out-dir results
 ```
 
-Second sample-size configuration and aggregate-discount ablation:
+Reproduce the full Monte Carlo grids, conflict-magnitude sweep, component comparison, smaller concurrent-control design point, discount sensitivity study, and ACTG175 constructed borrowing illustration:
 
 ```bash
-python -m psuipc.run --reps 1000 --nC 60 --nT 120 --rh 5 --tag _nc60rh5
-python -m psuipc.run --methods ablation --reps 1000 --tag _ablation
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+python run_studies.py --all --out-dir results
 ```
 
-Discount sensitivity analysis:
+Generate all publication-grade LaTeX tables and vector PDF/300-DPI PNG figures locally from the saved CSV outputs:
 
 ```bash
-python -m psuipc.sensitivity --reps 1000
+python build_paper_assets.py --outputs-dir results --app-dir results --out-dir paper_assets
 ```
 
-A short smoke run is:
+Individual study blocks can also be run selectively via `--primary`, `--second-cell`, `--ablation`, `--sweep`, `--sensitivity`, and `--application` in `run_studies.py`.
 
-```bash
-python -m psuipc.run --reps 20 --draws 200 --tune 200 --n-jobs 1
+## 4. Contact, Citation, and License
+
+**Authors:** Hengtao Zhang, Yuanke Qu, and Xiaoya Xu (`xuxiaoya@szpu.edu.cn`).
+
+If you use this software in your research, please cite:
+
+```bibtex
+@article{zhang2026psuip,
+  author  = {Zhang, Hengtao and Qu, Yuanke and Xu, Xiaoya},
+  title   = {A propensity-score-calibrated unit information prior for borrowing from multiple external control sources in randomized clinical trials},
+  journal = {Contemporary Clinical Trials},
+  year    = {2026},
+  note    = {Submitted manuscript}
+}
 ```
 
-The full simulation driver can be run from Bash, Git Bash, or WSL. `PY` may be set
-to a specific Python executable.
-
-```bash
-PY=python REPS=20 JOBS=4 bash scripts/run_server.sh
-```
-
-## ACTG175 application
-
-The ACTG175 data file is not distributed in this repository. The application script
-downloads the public dataset from the CRAN mirror of the `speff2trial` package, checks
-the download, and stores a local copy as `ACTG175.txt`. The file is excluded from
-version control.
-
-```bash
-python -m psuipc.application
-```
-
-The application figure is written to
-`psuipc/outputs/psuipc_application.png`. Generated figures are ignored by Git.
-
-## Sampling backends
-
-`PSUIPC_BACKEND` selects the sampler.
-
-- `c` uses the optional compiled sampler in `psuipc/csrc/sampler.c`. If the shared
-  library is unavailable, the code falls back to the `fast` backend.
-- `fast` uses the Numba Gibbs and Polya-Gamma implementation and requires no C
-  compiler.
-- `pymc` provides an optional cross-check and requires PyMC, nutpie, and ArviZ.
-
-For example:
-
-```bash
-PSUIPC_BACKEND=fast python -m psuipc.run --reps 20 --n-jobs 1
-```
-
-The C backend can be built on a system with a compatible C compiler:
-
-```bash
-bash psuipc/csrc/build.sh
-```
-
-Compiled libraries are platform-specific and are not tracked.
-
-## Reproducibility notes
-
-- The design-stage and conflict-stage quantities are estimated before posterior
-  sampling, so the current implementation has an empirical Bayes form.
-- Propensity-score transport addresses differences in measured covariates and
-  depends on adequate covariate overlap.
-- Weighted binary-endpoint standard errors are approximate.
-- The simulations include negative-drift stress settings, including scenario S3.
-
-
-## License 
-
-The code is released under the MIT License. 
+This project is released under the [MIT License](LICENSE).
