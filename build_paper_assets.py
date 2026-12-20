@@ -19,6 +19,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
+from matplotlib.markers import MarkerStyle
+from matplotlib.transforms import Bbox
 from matplotlib.patches import FancyArrowPatch, Patch
 from matplotlib.text import Text
 from matplotlib.ticker import MaxNLocator
@@ -49,15 +51,15 @@ STYLES = MappingProxyType(
     {
         "no_borrowing": MethodStyle("No borrowing", "#595959", ":", "o", ".."),
         "pooling": MethodStyle("Pooling", "#CC79A7", "-.", "v", "//"),
-        "standard_uip": MethodStyle("Full-borrow UIP", "#0072B2", "--", "s", r"\\"),
-        "ps_power_prior": MethodStyle("Fixed-budget PS-PP", "#E69F00", "-.", "^", "xx"),
+        "standard_uip": MethodStyle("Full-borrow UIP", "#32689B", "--", "s", r"\\"),
+        "ps_power_prior": MethodStyle("Fixed-budget PS-PP", "#B07A13", "-.", "^", "xx"),
         "no_ps": MethodStyle("No-PS UIP", "#8C564B", ":", "P", "oo"),
-        "ps_sam": MethodStyle("Matched adaptive mixture", "#D55E00", ":", "X", "--"),
-        "ps_uip_c": MethodStyle("PS-UIP", "#56B4E9", "--", "h", "++"),
+        "ps_sam": MethodStyle("Matched adaptive mixture", "#AD5034", ":", "X", "--"),
+        "ps_uip_c": MethodStyle("PS-UIP", "#7967A1", "--", "h", "++"),
         "ps_uip_psonly": MethodStyle(
-            r"rPS-UIP ($\rho_k$ only)", "#56B4E9", "--", "P", "++"
+            r"rPS-UIP ($\rho_k$ only)", "#7967A1", "--", "P", "++"
         ),
-        "rps_uip": MethodStyle("rPS-UIP", "#009E73", "-", "D", "", 2.2, 10),
+        "rps_uip": MethodStyle("rPS-UIP", "#007B65", "-", "D", "", 2.2, 10),
     }
 )
 
@@ -72,26 +74,27 @@ APP_METHODS = ["standard_uip", "ps_power_prior", "ps_sam", "ps_uip_c", "rps_uip"
 plt.rcParams.update(
     {
         "font.family": "sans-serif",
-        "font.sans-serif": ["Arial", "Liberation Sans", "DejaVu Sans"],
-        "mathtext.fontset": "stixsans",
+        "font.sans-serif": ["Arial", "DejaVu Sans"],
+        "mathtext.fontset": "dejavusans",
         "pdf.fonttype": 42,
         "ps.fonttype": 42,
-        "font.size": 7.2,
-        "axes.titlesize": 8.4,
-        "axes.labelsize": 7.8,
-        "xtick.labelsize": 7.0,
-        "ytick.labelsize": 7.0,
-        "legend.fontsize": 6.8,
+        "font.size": 8.5,
+        "axes.titlesize": 9.5,
+        "axes.titlepad": 7,
+        "axes.labelsize": 9,
         "legend.frameon": False,
-        "axes.spines.top": False,
-        "axes.spines.right": False,
-        "axes.linewidth": 0.65,
+        "axes.spines.top": True,
+        "axes.spines.right": True,
+        "axes.spines.left": True,
+        "axes.spines.bottom": True,
+        "axes.edgecolor": "#3A3A3A",
+        "axes.linewidth": 0.7,
         "axes.axisbelow": True,
         "axes.grid": True,
-        "axes.grid.axis": "y",
-        "grid.linestyle": ":",
-        "grid.linewidth": 0.55,
-        "grid.alpha": 0.33,
+        "axes.grid.axis": "both",
+        "grid.color": "#DFE4EA",
+        "grid.linestyle": "--",
+        "grid.linewidth": 0.5,
         "hatch.linewidth": 0.6,
         "savefig.facecolor": "white",
     }
@@ -134,19 +137,15 @@ def _style_handle(key: str, line: bool = True) -> Line2D:
     )
 
 
-def _shared_legend(fig, methods: list[str], line: bool = True):
+def _shared_legend(fig, methods: list[str], line: bool = True, *, target=False):
+    handles = [_style_handle(method, line) for method in methods]
+    if target:
+        handles.append(Line2D([], [], color="#303030", ls="--", lw=0.85, label="Target 0.05"))
     return fig.legend(
-        handles=[_style_handle(method, line) for method in methods],
-        loc="lower center", bbox_to_anchor=(0.5, 0.012), ncol=len(methods),
+        handles=handles,
+        loc="lower center", bbox_to_anchor=(0.5, 0.012), ncol=len(handles),
         columnspacing=0.95, handletextpad=0.4,
         handlelength=2.35 if line else 0.8, borderaxespad=0,
-    )
-
-
-def _panel_label(ax, label: str) -> None:
-    ax.text(
-        0.01, 1.15, label, transform=ax.transAxes, ha="left", va="bottom",
-        fontweight="bold", clip_on=False,
     )
 
 
@@ -160,20 +159,41 @@ def _bbox(artist, renderer):
     return box
 
 
-def _legend_child(artist, legends) -> bool:
-    return any(artist is legend or artist in legend.findobj() for legend in legends)
+def _marker_boxes(ax):
+    """Display bounds of series symbols, excluding error-bar caps."""
+    for line in ax.lines:
+        if line.get_marker() in (None, "None", "", "_", "|"):
+            continue
+        marker = MarkerStyle(line.get_marker())
+        bounds = marker.get_path().get_extents(marker.get_transform())
+        size = line.get_markersize() * ax.figure.dpi / 72
+        centers = line.get_transform().transform(line.get_xydata())
+        if line.get_markevery() is not None:
+            centers = centers[line.get_markevery()]
+        for x, y in centers:
+            yield Bbox.from_extents(*(bounds.extents * size + [x, y, x, y])).padded(
+                line.get_markeredgewidth() * ax.figure.dpi / 144
+            )
 
 
-def assert_no_overlaps(fig, name: str) -> None:
+def assert_no_overlaps(fig, name: str, renderer=None) -> None:
     """Enforce text separation and external shared legends."""
-    fig.canvas.draw()
-    renderer = fig.canvas.get_renderer()
+    if renderer is None:
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
     legends = list(fig.legends)
+    keys = {label for legend in legends for label in legend.get_texts()}
     failures = []
     texts = []
     # Locator objects retain ticks beyond the limits. Only check drawn ticks.
     hidden = set()
     for ax in fig.axes:
+        markers = list(_marker_boxes(ax))
+        for i, mark in enumerate(markers):
+            if any(mark.overlaps(other) for other in markers[:i]):
+                failures.append(f"series markers overlap in {ax.get_title()}")
+            if not ax.bbox.contains(*mark.min) or not ax.bbox.contains(*mark.max):
+                failures.append(f"clipped marker in {ax.get_title()}")
         for axis in (ax.xaxis, ax.yaxis):
             lo, hi = sorted(axis.get_view_interval())
             for tick in axis.get_major_ticks() + axis.get_minor_ticks():
@@ -182,7 +202,7 @@ def assert_no_overlaps(fig, name: str) -> None:
     for text in fig.findobj(Text):
         if text in hidden:
             continue
-        if not text.get_visible() or not text.get_text().strip() or _legend_child(text, legends):
+        if not text.get_visible() or not text.get_text().strip():
             continue
         box = _bbox(text, renderer)
         if box is not None:
@@ -194,6 +214,8 @@ def assert_no_overlaps(fig, name: str) -> None:
     for index, legend in enumerate(legends):
         legend_box = _bbox(legend, renderer)
         if legend_box is not None:
+            if not fig.bbox.contains(*legend_box.min) or not fig.bbox.contains(*legend_box.max):
+                failures.append("legend outside canvas")
             for other in legends[index + 1:]:
                 if legend_box.overlaps(other.get_window_extent(renderer)):
                     failures.append("legend groups overlap")
@@ -201,7 +223,7 @@ def assert_no_overlaps(fig, name: str) -> None:
                 if legend_box.overlaps(ax.get_window_extent(renderer)):
                     failures.append("shared legend overlaps a plot axes")
             for text, box in texts:
-                if box.overlaps(legend_box):
+                if text not in keys and box.overlaps(legend_box):
                     failures.append(f"legend intersects {text.get_text()}")
     # Draw just the data artists into a transparent, independent canvas.
     # This includes collections (bands, scatter and error bars) and strokes.
@@ -211,6 +233,11 @@ def assert_no_overlaps(fig, name: str) -> None:
         for artist in [*ax.lines, *ax.collections, *ax.patches]:
             if artist.get_visible():
                 artist.draw(mask)
+        for spine in ax.spines.values():
+            spine.draw(mask)
+    for legend in legends:
+        for handle in legend.legend_handles:
+            handle.draw(mask)
     ink = np.asarray(mask.buffer_rgba())[::-1,:,3]
     for text, box in texts:
         x0,y0,x1,y1 = box.extents
@@ -237,7 +264,9 @@ def assert_no_overlaps(fig, name: str) -> None:
         for line in ax.lines:
             if not line.get_visible() or line.get_marker() in (None, "None", ""):
                 continue
-            xy = np.column_stack([line.get_xdata(orig=False), line.get_ydata(orig=False)])
+            xy = line.get_xydata()
+            if line.get_markevery() is not None:
+                xy = xy[line.get_markevery()]
             if not len(xy):
                 continue
             display = ax.transData.transform(xy)
@@ -265,10 +294,23 @@ def _save_figure(fig, basename: str, docs: Path, previews: Path | None = None) -
     assert_no_overlaps(fig, basename)
     pdf = figures / f"{basename}.pdf"
     png = figures / f"{basename}.png"
-    fig.savefig(pdf)
+    # PDF font metrics and coordinates differ from those on the Agg canvas.
+    callback = fig.canvas.mpl_connect(
+        "draw_event", lambda event: assert_no_overlaps(fig, pdf.name, event.renderer)
+    )
+    try:
+        fig.savefig(pdf)
+    finally:
+        fig.canvas.mpl_disconnect(callback)
     fig.savefig(png, dpi=300)
     with Image.open(png) as image:
-        image.convert("L").save(previews / png.name, dpi=(300, 300))
+        gray = image.convert("L")
+        gray.save(previews / png.name, dpi=(300, 300))
+        # Exact grayscale conversion preserves all checked pixel positions.
+        with Image.open(previews / png.name) as preview:
+            if preview.mode != "L" or preview.tobytes() != gray.tobytes():
+                raise RuntimeError(f"{basename}: grayscale preview mismatch")
+    print(f"{basename}: 0 layout overlaps (PDF, PNG, grayscale)")
     plt.close(fig)
 
 
@@ -286,7 +328,7 @@ def _summary_rows(data, outcome, alternative, method):
 
 def figure_oc_tradeoff(primary: pd.DataFrame, docs: Path, previews: Path | None = None) -> None:
     _require_columns(primary, {"outcome", "scenario", "theta_true", "method", "R", "decision"}, "primary summary")
-    fig, axes = plt.subplots(2, 2, figsize=(7.2, 5.1))
+    fig, axes = plt.subplots(2, 2, figsize=(8.2, 5.6))
     fig.subplots_adjust(left=0.09, right=0.985, top=0.93, bottom=0.185, hspace=0.42, wspace=0.22)
     letters = iter("abcd")
     for row, outcome in enumerate(OUTCOMES):
@@ -299,11 +341,11 @@ def figure_oc_tradeoff(primary: pd.DataFrame, docs: Path, previews: Path | None 
                 rows = _summary_rows(primary, outcome, alternative, method)
                 rates = rows.decision.to_numpy(float)
                 lower, upper = wilson_interval(rates, rows.R.to_numpy(float))
-                x = np.arange(len(SCENARIOS)) + (index - 2) * 0.115
+                x = np.arange(len(SCENARIOS)) + (index - 2) * 0.18
                 ax.errorbar(
                     x, rates,
                     yerr=np.maximum(0.0, np.vstack([rates - lower, upper - rates])),
-                    fmt=style.marker, color=style.color, markersize=3.8,
+                    fmt=style.marker, color=style.color, markersize=3.4,
                     markeredgecolor="white", markeredgewidth=0.4,
                     elinewidth=0.85, capsize=1.2, linewidth=0, zorder=style.zorder,
                 )
@@ -311,10 +353,10 @@ def figure_oc_tradeoff(primary: pd.DataFrame, docs: Path, previews: Path | None 
             ax.set_xticks(range(len(SCENARIOS)), SCENARIOS)
             ax.set_ylabel("Rejection rate")
             if alternative:
-                ax.set_title(f"{outcome.title()} · Alternative rejection rate")
+                ax.set_title(f"({next(letters)}) {outcome.title()}: Alternative rejection")
                 ax.set_ylim(-0.04, 1.05)
             else:
-                ax.set_title(f"{outcome.title()} · Type I error\nTarget: 0.05")
+                ax.set_title(f"({next(letters)}) {outcome.title()}: Type I error")
                 ax.axhline(0.05, color="#303030", linestyle="--", linewidth=0.85)
                 visible = primary[
                     (primary.outcome == outcome) & (primary.theta_true == 0)
@@ -322,21 +364,20 @@ def figure_oc_tradeoff(primary: pd.DataFrame, docs: Path, previews: Path | None 
                 ]
                 _, upper = wilson_interval(visible.decision, visible.R)
                 ax.set_ylim(-0.04, max(0.12, min(1.05, float(upper.max()) * 1.18)))
-            _panel_label(ax, f"({next(letters)})")
     _shared_legend(fig, OC_METHODS, line=False)
     _save_figure(fig, "fig_oc_tradeoff", docs, previews)
 
 
 def figure_sweep(sweep: pd.DataFrame, docs: Path, previews: Path | None = None) -> None:
     _require_columns(sweep, {"outcome", "theta_true", "method", "delta", "R", "decision", "rmse"}, "sweep summary")
-    fig, axes = plt.subplots(2, 3, figsize=(7.2, 4.7))
+    fig, axes = plt.subplots(2, 3, figsize=(8.2, 5.0))
     fig.subplots_adjust(left=0.09, right=0.985, top=0.92, bottom=0.19, hspace=0.48, wspace=0.31)
-    panel = 0
     for row, outcome in enumerate(OUTCOMES):
         for col in range(3):
             ax = axes[row, col]
             alternative = col == 2
             subset = sweep[(sweep.outcome == outcome) & ((sweep.theta_true > 0) == alternative)]
+            curves = []
             for method in SWEEP_METHODS:
                 style = STYLES[method]
                 rows = subset[subset.method == method].sort_values("delta")
@@ -347,17 +388,14 @@ def figure_sweep(sweep: pd.DataFrame, docs: Path, previews: Path | None = None) 
                 if col != 1:
                     lower, upper = wilson_interval(y, rows.R.to_numpy(float))
                     ax.fill_between(x, lower, upper, color=style.color, alpha=0.10, linewidth=0)
-                ax.plot(
+                curve, = ax.plot(
                     x, y, color=style.color, linestyle=style.linestyle,
                     marker=style.marker, markersize=3.8, markeredgecolor="white",
                     markeredgewidth=0.4, linewidth=style.linewidth, zorder=style.zorder,
                 )
-            titles = [
-                "Type I error\nTarget: 0.05",
-                r"$\mathrm{RMSE}_0$ $\downarrow$ Lower is better",
-                "Alternative rejection rate",
-            ]
-            ax.set_title(titles[col])
+                curves.append(curve)
+            if row == 0:
+                ax.set_title(("Type I error", "Null RMSE", "Alternative rejection")[col])
             ax.set_xticks([-0.8, -0.4, 0, 0.4, 0.8])
             if row == 1:
                 ax.set_xlabel(r"Control drift $\delta$")
@@ -365,10 +403,24 @@ def figure_sweep(sweep: pd.DataFrame, docs: Path, previews: Path | None = None) 
                 ax.set_ylabel(outcome.title())
                 ax.axhline(0.05, color="#303030", linestyle="--", linewidth=0.85)
             if col in (0, 2):
-                ax.set_ylim(0, 1.02)
-            _panel_label(ax, f"({chr(ord('a') + panel)})")
-            panel += 1
-    _shared_legend(fig, SWEEP_METHODS)
+                ax.set_ylim(-0.04, 1.05)
+            # Keep every line vertex and interval. Rotate symbol priority
+            # across drift values where several curves coincide.
+            occupied = []
+            selected = [[] for _ in curves]
+            centers = [ax.transData.transform(line.get_xydata()) for line in curves]
+            for j in range(max(map(len, centers))):
+                for k in range(len(curves)):
+                    i = (j + k) % len(curves)
+                    if j >= len(centers[i]):
+                        continue
+                    point = centers[i][j]
+                    if all(np.max(np.abs(point - other)) > 6 * fig.dpi / 72 for other in occupied):
+                        selected[i].append(j)
+                        occupied.append(point)
+            for line, indices in zip(curves, selected):
+                line.set_markevery(indices)
+    _shared_legend(fig, SWEEP_METHODS, target=True)
     _save_figure(fig, "fig_sweep", docs, previews)
 
 
@@ -394,9 +446,9 @@ def _place_direct_labels(ax, points) -> None:
         for dx, dy, ha, va in preferred.get(label, []) + candidates:
             artist = ax.annotate(
                 label, (x, y), xytext=(dx, dy), textcoords="offset points",
-                ha=ha, va=va, fontsize=5.8, color=color, annotation_clip=False,
+                ha=ha, va=va, fontsize=8.5, color=color, annotation_clip=False,
+                bbox=dict(facecolor="white", edgecolor="none", pad=0.4),
             )
-            ax.figure.canvas.draw()
             box = artist.get_window_extent(renderer).expanded(1.04, 1.12)
             inside_axes = (
                 box.x0 >= axes_box.x0 and box.x1 <= axes_box.x1
@@ -440,40 +492,34 @@ def _borrow_value(primary, outcome, method, scenario):
 
 def figure_pareto_borrow(primary: pd.DataFrame, docs: Path, previews: Path | None = None) -> None:
     _require_columns(primary, {"outcome", "scenario", "theta_true", "method", "rmse", "mean_M"}, "primary summary")
-    fig, axes = plt.subplots(2, 2, figsize=(7.2, 5.4), dpi=300)
+    fig, axes = plt.subplots(2, 2, figsize=(8.6, 6.7), dpi=300)
     fig.subplots_adjust(left=0.09, right=0.985, top=0.925, bottom=0.17, hspace=0.52, wspace=0.28)
     for col, outcome in enumerate(OUTCOMES):
         ax = axes[0, col]
         points = _pareto_points(primary, outcome)
-        for method, (x, y, _, _) in zip(PARETO_METHODS, points):
-            style = STYLES[method]
-            ax.scatter(
-                x, y, s=22 if method == "rps_uip" else 27,
-                marker=style.marker, color=style.color, edgecolor="white",
-                linewidth=0.5, zorder=style.zorder,
-            )
         xs = [point[0] for point in points]
         ys = [point[1] for point in points]
+        ax.set_xlim(min(xs) - max(np.ptp(xs) * 0.30, 0.025), max(xs) + max(np.ptp(xs) * 0.30, 0.025))
+        ax.set_ylim(min(ys) - np.ptp(ys)*0.38, max(ys) + np.ptp(ys)*0.24)
+        centers = ax.transData.transform(np.column_stack([xs, ys])) * 72 / fig.dpi
+        for i, (method, (x, y, _, _)) in enumerate(zip(PARETO_METHODS, points)):
+            style = STYLES[method]
+            # Fit symbols to the nearest neighbour without shifting estimates.
+            gap = min(np.max(np.abs(centers[i] - pt)) for j, pt in enumerate(centers) if j != i)
+            ax.plot(x, y, linestyle="none", marker=style.marker, color=style.color,
+                    markersize=min(5, (gap - 0.6) / 1.42), markeredgecolor="white",
+                    markeredgewidth=0.2, zorder=style.zorder)
         frontier = []
         for x, y in sorted(zip(xs, ys)):
             if not frontier or y < frontier[-1][1]:
                 frontier.append((x, y))
         ax.plot(*zip(*frontier), color="#93999e", lw=0.7, zorder=1)
-        ax.set_xlim(min(xs) - max(np.ptp(xs) * 0.30, 0.025), max(xs) + max(np.ptp(xs) * 0.30, 0.025))
-        ax.set_ylim(min(ys) - np.ptp(ys)*0.38, max(ys) + np.ptp(ys)*0.24)
         ax.figure.canvas.draw()
         _place_direct_labels(ax, points)
-        ax.annotate(
-            "Better", xy=(0.035, 0.08), xytext=(0.22, 0.25),
-            xycoords="axes fraction", textcoords="axes fraction",
-            arrowprops={"arrowstyle": "->", "color": "#333333", "lw": 0.8},
-            ha="center", va="center", fontsize=6.2,
-        )
-        ax.set_title(f"{outcome.title()} · Precision–robustness frontier")
-        ax.set_xlabel(r"Worst-case null $\mathrm{RMSE}$, S1–S4 $\downarrow$")
-        ax.set_ylabel(r"Agreement null $\mathrm{RMSE}$, I $\downarrow$")
+        ax.set_title(f"({'ab'[col]}) {outcome.title()} precision-robustness frontier")
+        ax.set_xlabel("Worst-case null RMSE (S1-S4)")
+        ax.set_ylabel("Agreement null RMSE")
         ax.yaxis.set_major_locator(MaxNLocator(nbins=5, prune="lower"))
-        _panel_label(ax, f"({chr(ord('a') + col)})")
 
     borrow_methods = ["ps_uip_psonly", "rps_uip"]
     for col, outcome in enumerate(OUTCOMES):
@@ -497,14 +543,13 @@ def figure_pareto_borrow(primary: pd.DataFrame, docs: Path, previews: Path | Non
                 ax.text(
                     bar.get_x() + bar.get_width() / 2, value + ymax * 0.018,
                     "0" if abs(value) < 0.05 else f"{value:.1f}",
-                    ha="center", va="bottom", fontsize=5.2,
-                    rotation=90, clip_on=False,
+                    ha="center", va="bottom", fontsize=8.5,
+                    rotation=90, clip_on=False, bbox=dict(facecolor="white", edgecolor="none", pad=0.2),
                 )
         ax.axhline(300, color="#303030", linestyle="--", linewidth=0.85)
-        ax.set_title(f"{outcome.title()} · Mean null borrowed units $\\bar M_0$")
+        ax.set_title(f"({'cd'[col]}) {outcome.title()} mean borrowed units")
         ax.set_xticks(x, SCENARIOS)
         ax.set_ylabel(r"Mean borrowed units $\bar M_0$")
-        _panel_label(ax, f"({chr(ord('c') + col)})")
     handles = [
         Patch(facecolor=STYLES[m].color, edgecolor="#29343C", hatch=STYLES[m].hatch, label=STYLES[m].label)
         for m in borrow_methods
@@ -539,12 +584,12 @@ def _source_summary(raw, outcome):
 def figure_application(summary: pd.DataFrame, raw: pd.DataFrame, docs: Path, previews: Path | None = None) -> None:
     _require_columns(summary, {"outcome", "method", "ddi_sources", "mae", "D"}, "application summary")
     _require_columns(raw, {"outcome", "method", "ddi_sources", "ddi_units", "M"}, "application raw")
-    fig, axes = plt.subplots(2, 2, figsize=(7.2, 5.0))
+    fig, axes = plt.subplots(2, 2, figsize=(8.8, 6.2))
     fig.subplots_adjust(left=0.09, right=0.985, top=0.925, bottom=0.18, hspace=0.56, wspace=0.27)
     colors = ["#587A9A", "#C66B4E"]
     hatches = ["", "//"]
     x = np.arange(len(APP_METHODS))
-    width = 0.42
+    width = 0.45
     labels = ["Full-borrow\nUIP", "PS-PP", "Adaptive\nmixture", "PS-UIP", "rPS-UIP"]
     for panel, outcome in enumerate(OUTCOMES):
         ax = axes[0, panel]
@@ -562,33 +607,31 @@ def figure_application(summary: pd.DataFrame, raw: pd.DataFrame, docs: Path, pre
         # Keep the key above the tallest bar even when the baseline crosses bars.
         ax.plot([0.50, 0.59], [0.91, 0.91], transform=ax.transAxes,
                 color="#252525", linestyle="--", linewidth=1)
-        ax.text(0.61, 0.91, f"No borrowing {reference:.3f}", transform=ax.transAxes,
-                ha="left", va="center", fontsize=6.8)
-        ax.set_title(
-            (outcome.title() if panel == 0 else "Binary (cd420 > 350)")
-            + r" MAE · $\downarrow$ Lower is better"
-        )
+        ax.text(0.61, 0.91, f"No borrowing: {reference:.3f}", transform=ax.transAxes,
+                ha="left", va="center", fontsize=8.5,
+                bbox=dict(facecolor="white", edgecolor="none", pad=0.5))
+        ax.set_title(("(a) Continuous CD4 MAE", "(b) Binary (CD4 > 350) MAE")[panel])
         ax.set_ylabel(r"$|\hat\theta-\theta^\star|$")
         ax.set_xticks(x, labels)
-        _panel_label(ax, f"({chr(ord('a') + panel)})")
     ax = axes[1, 0]
+    outcome_hatches = ["..", "\\\\"]
     outcome_colors = ["#2F4F4F", "#B5C2CC"]
     for index, outcome in enumerate(OUTCOMES):
         values = [_app_value(summary, outcome, method, 2, "D") for method in APP_METHODS]
         bars = ax.bar(
             x + (index - 0.5) * width, values, width, color=outcome_colors[index],
-            hatch=hatches[index], edgecolor="#26343D", linewidth=0.45,
+            hatch=outcome_hatches[index], edgecolor="#26343D", linewidth=0.45,
         )
-        ax.bar_label(bars, fmt="%.3f", padding=2, fontsize=5.6)
-    ax.margins(y=0.18)
-    ax.set_title(r"Paired stability $D$ · $\downarrow$ Lower is better")
+        ax.bar_label(bars, fmt="%.3f", padding=3, fontsize=8.5, rotation=90,
+                     bbox=dict(facecolor="white", edgecolor="none", pad=0.2))
+    ax.margins(y=0.34)
+    ax.set_title("(c) Paired estimate shift D")
     ax.set_ylabel(r"$D=30^{-1}\sum |\hat\theta_{\rm 2-ddI}-\hat\theta_{\rm 1-ddI}|$")
     ax.set_xticks(x, labels)
-    _panel_label(ax, "(c)")
     ax = axes[1, 1]
     positions = np.arange(2)
     source_colors = ["#B87583", "#7291A6"]
-    source_hatches = ["xx", ".."]
+    source_hatches = ["xx", "--"]
     source_labels = ["Conflicting ddI", "Compatible ZDV"]
     for source in range(2):
         medians, lows, highs = [], [], []
@@ -604,13 +647,12 @@ def figure_application(summary: pd.DataFrame, raw: pd.DataFrame, docs: Path, pre
             yerr=np.vstack([lows, highs]),
             error_kw={"elinewidth": 0.8, "capsize": 2, "capthick": 0.8},
         )
-    ax.set_title("Borrowed units by source · Median and IQR")
-    ax.set_ylabel("Borrowed units")
+    ax.set_title("(d) Borrowed units (1-ddI pool)")
+    ax.set_ylabel("Borrowed units (median and IQR)")
     ax.set_xticks(positions, ["Continuous", "Binary"])
-    _panel_label(ax, "(d)")
     for center, palette, patterns, names in [
         (0.12, colors, hatches, ["1-ddI", "2-ddI"]),
-        (0.445, outcome_colors, hatches, ["Continuous (SD)", "Binary (log-odds)"]),
+        (0.445, outcome_colors, outcome_hatches, ["Continuous (SD)", "Binary (log-odds)"]),
         (0.817, source_colors, source_hatches, source_labels),
     ]:
         handles = [
@@ -618,89 +660,8 @@ def figure_application(summary: pd.DataFrame, raw: pd.DataFrame, docs: Path, pre
             for color, hatch, name in zip(palette, patterns, names)
         ]
         fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(center, 0.025),
-                   ncol=2, columnspacing=1, handletextpad=0.45, borderaxespad=0, fontsize=7)
+                   ncol=2, columnspacing=1, handletextpad=0.45, borderaxespad=0, fontsize=8.5)
     _save_figure(fig, "fig_application", docs, previews)
-
-
-ARCHITECTURE_TEX = r"""\documentclass[tikz,border=3pt]{standalone}
-\usepackage[T1]{fontenc}
-\usepackage{lmodern}
-\usepackage{amsmath}
-\usetikzlibrary{arrows.meta,positioning}
-\definecolor{ink}{HTML}{243746}
-\definecolor{stageone}{HTML}{EAF2F8}
-\definecolor{stagetwo}{HTML}{FDF2E6}
-\definecolor{stagethree}{HTML}{E8F5EF}
-\begin{document}
-\begin{tikzpicture}[
- font=\sffamily\fontsize{8.15}{9.8}\selectfont,node distance=8mm,
- box/.style={rounded corners=2.5pt,draw=ink!65,line width=.65pt,minimum width=39mm,
- minimum height=51mm,text width=35mm,align=center,inner sep=2mm},
- flow/.style={-{Stealth[length=4pt]},draw=ink,line width=.8pt}]
-\node[box,fill=stageone] (s1) {\textcolor{ink}{\textbf{Stage 1}}\\[-1pt]
- \textbf{Entropy Balancing and Sandwich Estimation}\\[5pt]
- Current controls $(Z_i=0)$ and\\historical source $k$\\[4pt]
- Entropy-balancing weights $q_{ik}$\\[3pt]
- HC3 or penalized sandwich\\$(\hat\alpha_k,\hat s_k)$\\[3pt]
- Overlap $r_k$ and effective\\size $m_k$};
-\node[box,fill=stagetwo,right=of s1] (s2) {\textcolor{ink}{\textbf{Stage 2}}\\[-1pt]
- \textbf{Conflict-Screened Pooled Discount}\\[5pt]
- Current-control reference\\$(\hat\mu_0,\hat s_0)$\\[4pt]
- Source conflict $T_k$\\Pooled conflict $T_g$\\[4pt]
- $\rho_k^\star=\min\{\rho_k,\rho_g\}$};
-\node[box,fill=stagethree,right=of s2] (s3) {\textcolor{ink}{\textbf{Stage 3}}\\[-1pt]
- \textbf{Precision Cap and Final Analysis}\\[5pt]
- Capped source precision\\and borrowed units $M_k$\\[4pt]
- Prior on the control\\intercept $\beta_0$\\[2pt]
- Gaussian PS-UIP\\[1pt]
- or Student-$t_3$ rPS-UIP\\[4pt]
- Current-trial likelihood\\$\Longrightarrow$ posterior for $\theta$};
-\draw[flow] (s1) -- (s2); \draw[flow] (s2) -- (s3);
-\draw[flow] ([yshift=8mm]s1.north west) -- node[above=1.5pt,align=center]
- {Treatment arm $Z_i=1$ enters the final analysis only} ([yshift=8mm]s3.north east) -- (s3.north east);
-\end{tikzpicture}
-\end{document}
-"""
-
-
-def figure_architecture(docs: Path, previews: Path | None = None) -> None:
-    figures = docs / "figures"
-    previews = previews or docs / "_preview_bw"
-    figures.mkdir(parents=True, exist_ok=True)
-    previews.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="psuip_arch_") as temp_name:
-        temp = Path(temp_name)
-        tex = temp / "fig_architecture.tex"
-        tex.write_text(ARCHITECTURE_TEX, encoding="utf-8")
-        result = subprocess.run(
-            ["pdflatex", "-halt-on-error", "-interaction=nonstopmode", "-file-line-error", f"-output-directory={temp}", str(tex.resolve())],
-            cwd=temp, capture_output=True, text=True, check=False,
-        )
-        log = result.stdout + "\n" + result.stderr
-        forbidden = ["font substitution", "Font Warning", "Overfull \\hbox", "Overfull \\vbox"]
-        if result.returncode or any(token.lower() in log.lower() for token in forbidden):
-            raise RuntimeError("Architecture compilation failed:\n" + "\n".join(log.splitlines()[-40:]))
-        pdf = figures / "fig_architecture.pdf"
-        pdf.write_bytes((temp / "fig_architecture.pdf").read_bytes())
-    try:
-        import fitz
-    except ImportError as exc:
-        raise RuntimeError("PyMuPDF is required for architecture PNG export") from exc
-    png = figures / "fig_architecture.png"
-    with fitz.open(pdf) as document:
-        page = document[0]
-        stages = [v["rect"] for v in page.get_drawings() if v["rect"].height > 100]
-        if len(stages) != 3 or any(a.intersects(b) for a,b in zip(stages, stages[1:])):
-            raise RuntimeError("Architecture stage collision")
-        for word in page.get_text("words"):
-            box = fitz.Rect(word[:4])
-            if box.y1 < min(r.y0 for r in stages) - 15:
-                continue
-            if not any(r.contains(box) for r in stages):
-                raise RuntimeError(f"Architecture label outside its stage: {word}")
-        document[0].get_pixmap(dpi=300, alpha=False).save(png)
-    with Image.open(png) as image:
-        image.convert("L").save(previews / png.name, dpi=(300, 300))
 
 
 # Manuscript tables
@@ -1454,7 +1415,6 @@ def build(results: Path, docs: Path, figures_only: bool = False, *,
     figure_sweep(sweep, docs, previews)
     figure_pareto_borrow(primary, docs, previews)
     figure_application(app_summary, app_raw, docs, previews)
-    figure_architecture(docs, previews)
     if not figures_only:
         _build_tables(results, docs, app_dir)
 

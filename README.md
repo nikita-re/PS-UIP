@@ -75,8 +75,7 @@ pip install -r requirements.txt
 bash csrc/build.sh
 ```
 
-3. **LaTeX distribution (TeX Live or MiKTeX with `pdflatex`, `elsarticle`, `tikz`, `standalone`, and `booktabs`)** plus `pymupdf` (included in `requirements.txt`) if regenerating the vector architecture schematic (`fig_architecture.pdf`) via `build_paper_assets.py`.
-4. **ACTG175 dataset (`data/ACTG175.txt`):** Obtain the publicly available de-identified `ACTG175` table from the CRAN R package `speff2trial` (version `>= 1.0.5`, `write.table(speff2trial::ACTG175, "data/ACTG175.txt", row.names = FALSE)`) before running the `--application` or `--all` study modes.
+3. **ACTG175 dataset (`data/ACTG175.txt`):** Obtain the publicly available de-identified `ACTG175` table from the CRAN R package `speff2trial` (version `>= 1.0.5`, `write.table(speff2trial::ACTG175, "data/ACTG175.txt", row.names = FALSE)`) before running the `--application` or `--all` study modes.
 
 ### Verification and Full Reproduction
 
