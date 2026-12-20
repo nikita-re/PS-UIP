@@ -665,7 +665,7 @@ def figure_application(summary: pd.DataFrame, raw: pd.DataFrame, docs: Path, pre
 
 
 # Manuscript tables
-SENS_SCENARIOS = ("I", "R2", "S1", "S2", "S3", "S4")
+SENS_SCENARIOS = ("I", "R2", "S1", "S3")
 
 METHODS = {
     "no_borrowing": "No borrowing",
@@ -685,20 +685,14 @@ PRIMARY = (
     "ps_sam",
     "rps_uip",
 )
-SECOND_CELL = (
-    "no_borrowing",
-    "standard_uip",
-    "ps_power_prior",
-    "ps_sam",
-    "ps_uip_c",
-    "rps_uip",
-)
-COMPONENT = ("no_ps", "ps_uip_c", "ps_uip_psonly", "rps_uip")
+CALIBRATED = ("no_borrowing", "ps_power_prior", "ps_sam", "rps_uip")
+SECOND_CELL = (*CALIBRATED[:-1], "ps_uip_c", "rps_uip")
+COMPONENT = ("pooling", "no_ps", "ps_uip_c", "ps_uip_psonly", "rps_uip")
 SETTINGS = (
     ("no_borrowing", "No borrowing"),
-    ("c0.5", r"Exponential, $c=0.5$"),
-    ("default", r"Default, $c=1$"),
-    ("c2.0", r"Exponential, $c=2$"),
+    ("c0.5", r"$c=0.5$"),
+    ("default", r"Default ($c=1$)"),
+    ("c2.0", r"$c=2$"),
     ("invT", r"Reciprocal, $1/\max(1,T)$"),
     ("model", "Model variance"),
     ("odds", "Odds transport"),
@@ -708,9 +702,7 @@ SETTINGS = (
 TABLE_NAMES = (
     "tab_oc_continuous.tex",
     "tab_oc_binary.tex",
-    "tab_component.tex",
-    "si_tab_full_continuous.tex",
-    "si_tab_full_binary.tex",
+    "si_tab_component.tex",
     "si_tab_secondcell.tex",
     "si_tab_sensitivity.tex",
     "si_tab_calibrated.tex",
@@ -770,10 +762,11 @@ def _row(values: Iterable[object]) -> str:
     return " & ".join(str(value) for value in values) + r" \\"
 
 
-def _fragment(columns: str, body: Sequence[str], size: str = "scriptsize") -> str:
+def _fragment(columns: str, body: Sequence[str], size: str = "footnotesize") -> str:
+    sep = "2.8pt" if size == "footnotesize" else "0.4pt"
     return "\n".join(
         (
-            rf"\begingroup\{size}\setlength{{\tabcolsep}}{{0.4pt}}%",
+            rf"\begingroup\{size}\setlength{{\tabcolsep}}{{{sep}}}%",
             rf"\begin{{tabular*}}{{\linewidth}}{{@{{\extracolsep{{\fill}}}}{columns}@{{}}}}",
             r"\toprule",
             *body,
@@ -879,162 +872,55 @@ def _primary_table(frame: pd.DataFrame, outcome: str) -> str:
     return _fragment("ll" + "r" * 8, body, "scriptsize")
 
 
-def _component_table(frame: pd.DataFrame) -> str:
+def _paired_table(frame, scenarios, methods, *, mcse=False, binary_alt=False, settings=False):
+    metrics = ("Type I (MCSE)" if mcse else "Type I", "Alt. rej.", r"$\mathrm{Cov}_0$")
+    rmse = r"$\mathrm{RMSE}_0$"
+    extra = (r"$\mathrm{Cov}_+$",) if binary_alt else ()
+    n = 10 + len(extra)
     body = [
-        _row(("", "", r"\multicolumn{4}{c}{Continuous}", r"\multicolumn{4}{c}{Binary}")),
-        r"\cmidrule(lr){3-6}\cmidrule(lr){7-10}",
-        _row(
-            ("Scenario", "Method")
-            + ("Type I (MCSE)", "Alt. rej.", r"$\mathrm{Cov}_0$", r"$\mathrm{RMSE}_0$") * 2
-        ),
+        _row(("", "", r"\multicolumn{4}{c}{Continuous}", rf"\multicolumn{{{n-6}}}{{c}}{{Binary}}")),
+        rf"\cmidrule(lr){{3-6}}\cmidrule(lr){{7-{n}}}",
+        _row(("Scen.", "Setting" if settings else "Method", *metrics, rmse, *metrics, *extra, rmse)),
         r"\midrule",
     ]
-    for scenario in ("I", "R1", "R2", "S1", "S3", "S4"):
-        used = False
-        for method in COMPONENT:
-            values: list[str] = []
-            complete = True
-            for outcome in OUTCOMES:
-                pair = _pairs(frame, outcome, scenario, method)
-                if pair is None:
-                    complete = False
-                    break
-                null, alt = pair
-                values.extend(
-                    (_rate_mcse(null), _num(alt.decision), _num(null.coverage), _num(null.rmse))
-                )
-            if complete:
-                body.append(_row((scenario if not used else "", METHODS[method], *values)))
-                used = True
-        if used and scenario != "S4":
+    for scenario in scenarios:
+        if scenario != scenarios[0]:
             body.append(r"\addlinespace")
-    if len(body) == 4:
-        body.append(_row((r"\multicolumn{10}{l}{Component rows unavailable in current output.}",)))
-    return _fragment("ll" + "r" * 8, body, "scriptsize")
+        for index, (key, label) in enumerate(methods):
+            values = [scenario if index == 0 else "", label]
+            for outcome in OUTCOMES:
+                pair = _pairs(frame, outcome, scenario, key)
+                if pair is None:
+                    raise ValueError(f"Missing pair for {outcome}/{scenario}/{key}")
+                null, alt = pair
+                values.extend((_rate_mcse(null) if mcse else _num(null.decision),
+                               _num(alt.decision), _num(null.coverage)))
+                if binary_alt and outcome == "binary":
+                    values.append(_num(alt.coverage))
+                # Preserve the fourth decimal in the continuous frontier comparison.
+                values.append(_num(null.rmse, 4 if mcse and outcome == "continuous" else 3))
+            body.append(_row(values))
+    return _fragment("ll" + "r" * (n - 2), body)
 
 
-def _full_primary_table(frame: pd.DataFrame, outcome: str) -> str:
-    body = [
-        _row(
-            (
-                "Scen.",
-                "Method",
-                "Type I (MCSE)",
-                "Alt. rej.",
-                r"$\mathrm{Cov}_0$",
-                r"$\mathrm{Cov}_+$",
-                r"$\mathrm{Bias}_0$",
-                r"$\mathrm{Bias}_+$",
-                r"$\mathrm{RMSE}_0$",
-                r"$\mathrm{RMSE}_+$",
-                r"$\bar M_0$",
-                r"$\bar M_+$",
-            )
-        ),
-        r"\midrule",
-    ]
-    body.append(rf"\multicolumn{{12}}{{l}}{{\textit{{{outcome.title()}}}}} \\")
-    for scenario in SCENARIOS:
-        used = False
-        for method in METHODS:
-            pair = _pairs(frame, outcome, scenario, method)
-            if pair is None:
-                continue
-            null, alt = pair
-            body.append(
-                _row(
-                    (
-                        scenario if not used else "",
-                        METHODS[method],
-                        _rate_mcse(null),
-                        _num(alt.decision),
-                        _num(null.coverage),
-                        _num(alt.coverage),
-                        _num(null.bias),
-                        _num(alt.bias),
-                        _num(null.rmse),
-                        _num(alt.rmse),
-                        _num(null.mean_M, 1),
-                        _num(alt.mean_M, 1),
-                    )
-                )
-            )
-            used = True
-        if used:
-            body.append(r"\addlinespace[1pt]")
-    return _fragment("ll" + "r" * 10, body, "tiny")
+def _component_table(frame: pd.DataFrame) -> str:
+    return _paired_table(frame, [s for s in SCENARIOS if s != "S5"],
+                         [(m, METHODS[m]) for m in COMPONENT], mcse=True)
 
 
 def _second_cell_table(frame: pd.DataFrame) -> str:
-    metrics = ("Type I (MCSE)", "Alt. rej.", r"$\mathrm{Cov}_0$", r"$\mathrm{Cov}_+$", r"$\mathrm{RMSE}_0$")
-    body = [
-        _row(("", "", r"\multicolumn{5}{c}{Continuous}", r"\multicolumn{5}{c}{Binary}")),
-        r"\cmidrule(lr){3-7}\cmidrule(lr){8-12}",
-        _row(("Scen.", "Method", *metrics, *metrics)),
-        r"\midrule",
-    ]
-    scenarios = tuple(s for s in SCENARIOS if s != "S5")
-    for scenario in scenarios:
-        used = False
-        for method in SECOND_CELL:
-            values: list[str] = []
-            complete = True
-            for outcome in OUTCOMES:
-                pair = _pairs(frame, outcome, scenario, method)
-                if pair is None:
-                    complete = False
-                    break
-                null, alt = pair
-                values.extend(
-                    (
-                        _rate_mcse(null),
-                        _num(alt.decision),
-                        _num(null.coverage),
-                        _num(alt.coverage),
-                        _num(null.rmse),
-                    )
-                )
-            if complete:
-                body.append(_row((scenario if not used else "", METHODS[method], *values)))
-                used = True
-        if used and scenario != scenarios[-1]:
-            body.append(r"\addlinespace")
-    return _fragment("ll" + "r" * 10, body, "tiny")
+    return _paired_table(frame, ("I", "R2", "S3", "S4"),
+                         [(m, METHODS[m]) for m in SECOND_CELL], binary_alt=True)
 
 
 def _sensitivity_table(frame: pd.DataFrame) -> str:
-    method_col = "setting" if "setting" in frame.columns else "method"
-    metrics = ("Type I", "Alt. rej.", r"$\mathrm{Cov}_0$", r"$\mathrm{RMSE}_0$")
-    body = [
-        _row(("Scen.", "Setting", r"\multicolumn{4}{c}{Continuous}", r"\multicolumn{4}{c}{Binary}")),
-        r"\cmidrule(lr){3-6}\cmidrule(lr){7-10}",
-        _row(("", "", *metrics, *metrics)),
-        r"\midrule",
-    ]
-    for scenario in SENS_SCENARIOS:
-        used = False
-        for key, label in SETTINGS:
-            values: list[str] = []
-            complete = True
-            for outcome in OUTCOMES:
-                subset = frame[
-                    (frame.outcome == outcome)
-                    & (frame.scenario.astype(str) == scenario)
-                    & (frame[method_col] == key)
-                ].sort_values("theta_true")
-                null = subset[subset.theta_true.abs() < 1e-10]
-                alt = subset[subset.theta_true > 0]
-                if null.empty or alt.empty:
-                    complete = False
-                    break
-                a, b = null.iloc[0], alt.iloc[0]
-                values.extend((_num(a.decision), _num(b.decision), _num(a.coverage), _num(a.rmse)))
-            if complete:
-                body.append(_row((scenario if not used else "", label, *values)))
-                used = True
-        if used and scenario != SENS_SCENARIOS[-1]:
-            body.append(r"\addlinespace")
-    return _fragment("ll" + "r" * 8, body, "scriptsize")
+    if "setting" in frame:
+        frame = frame.drop(columns="method", errors="ignore").rename(columns={"setting": "method"})
+    return _paired_table(frame, SENS_SCENARIOS, SETTINGS, settings=True)
+
+
+def _heading(n: int, title: str) -> str:
+    return rf"\multicolumn{{{n}}}{{@{{}}l}}{{\textit{{{title}}}}} \\"
 
 
 def _cutoff(value: float) -> str:
@@ -1050,234 +936,125 @@ def _calibrated_table(frame: pd.DataFrame) -> str:
     rule_col = _col(frame, "calibration", "calibration_rule", "threshold_rule", "null_set")
     threshold_col = _col(frame, "c_alpha", "threshold", "calibrated_threshold")
     rejection_col = _col(frame, "rejection", "rejection_rate", "decision", "test_rejection")
-    if not all((scenario_col, method_col, threshold_col, rejection_col)):
+    cal_i = _col(frame, "calibration_I_rejection", "calibration_i_rejection")
+    drift = _col(frame, "calibration_drift_rejection")
+    if not all((scenario_col, method_col, rule_col, threshold_col, rejection_col, cal_i, drift)):
         return _pending("psuipc_calibrated_oc.csv (unrecognized schema)")
-    rules = list(dict.fromkeys(frame[rule_col].astype(str))) if rule_col else ["calibrated"]
-    calibration_i_col = _col(frame, "calibration_I_rejection", "calibration_i_rejection")
-    calibration_drift_col = _col(frame, "calibration_drift_rejection")
     body = [
-        _row(
-            (
-                "Endpoint",
-                "Calibration",
-                "Scenario",
-                "Method",
-                r"$c_\alpha$",
-                "Cal. I",
-                "Cal. drift",
-                "Type I",
-                "Alt. rej.",
-            )
-        ),
+        _row(("Rule", "Method", r"$c_\alpha$", "Cal. I", "Cal. drift",
+              "I T1", "I power", "S1 power", "S3 T1")),
         r"\midrule",
     ]
     for outcome in OUTCOMES:
-        for rule in rules:
-            part = frame[frame.outcome == outcome]
-            if rule_col:
-                part = part[part[rule_col].astype(str) == rule]
-            for scenario in ("I", "R2", "S1", "S3", "S4"):
-                for method in ("no_borrowing", "ps_power_prior", "ps_sam", "rps_uip"):
-                    rows = part[
-                        (part[scenario_col].astype(str) == scenario)
-                        & (part[method_col] == method)
-                    ]
-                    if rows.empty:
-                        continue
-                    null = rows[rows.theta_true.abs() < 1e-10] if "theta_true" in rows else rows.iloc[:1]
-                    alt = rows[rows.theta_true > 0] if "theta_true" in rows else rows.iloc[:0]
-                    if null.empty:
-                        continue
-                    item = null.iloc[0]
-                    body.append(
-                        _row(
-                            (
-                                outcome.title(),
-                                {"agreement_I": "Agreement", "worst_case": "Worst case"}.get(rule, _escape(rule)),
-                                scenario,
-                                METHODS[method],
-                                _cutoff(item[threshold_col]),
-                                _num(item[calibration_i_col]) if calibration_i_col else "--",
-                                _num(item[calibration_drift_col]) if calibration_drift_col else "--",
-                                _num(item[rejection_col]),
-                                _num(alt.iloc[0][rejection_col]) if not alt.empty else "--",
-                            )
-                        )
-                    )
-            body.append(r"\addlinespace")
-    return _fragment("llll" + "r" * 5, body, "tiny")
+        body.append(_heading(9, outcome.title()))
+        for rule, label in (("agreement_I", "Agreement"), ("worst_case", "Worst case")):
+            part = frame[(frame.outcome == outcome) & (frame[rule_col] == rule)]
+            for index, method in enumerate(CALIBRATED):
+                rows = part[part[method_col] == method]
+                if any(rows[col].nunique() != 1 for col in (threshold_col, cal_i, drift)):
+                    raise ValueError(f"Inconsistent calibration for {outcome}/{rule}/{method}")
+                item = rows.iloc[0]
+                rates = []
+                for scenario, alt in (("I", False), ("I", True), ("S1", True), ("S3", False)):
+                    mask = rows.theta_true > 0 if alt else rows.theta_true.abs() < 1e-10
+                    rates.append(_num(rows.loc[mask & (rows[scenario_col] == scenario), rejection_col].item()))
+                body.append(_row((label if index == 0 else "", METHODS[method],
+                                  _cutoff(item[threshold_col]), _num(item[cal_i]), _num(item[drift]), *rates)))
+            if rule == "agreement_I" or outcome != OUTCOMES[-1]:
+                body.append(r"\addlinespace")
+    return _fragment("llrrrrrrr", body)
 
 
 def _mcmc_table(audit: pd.DataFrame, primary: pd.DataFrame) -> str:
-    scenario_col = _col(audit, "scenario", "production_scenario")
-    outcome_col = _col(audit, "outcome", "endpoint")
-    rhat_col = _col(audit, "rhat", "rhat_rank", "split_rhat", "max_rhat")
-    bulk_col = _col(audit, "ess_bulk", "bulk_ess", "min_ess_bulk")
-    tail_col = _col(audit, "ess_tail", "tail_ess", "min_ess_tail")
-    diff_col = _col(audit, "abs_theta_mean_difference", "theta_mean_difference")
-    agree_col = _col(audit, "decision_agreement", "decision_agree", "agreement")
-    if not all((scenario_col, outcome_col, rhat_col, bulk_col, tail_col, diff_col, agree_col)):
-        return _pending("psuipc_mcmc_audit.csv (unrecognized schema)")
     body = [
-        r"\multicolumn{7}{l}{Four-chain long-run audit} \\",
-        _row(
-            (
-                "Endpoint",
-                "Scenario",
-                r"Max $\widehat R$",
-                "Min bulk ESS",
-                "Min tail ESS",
-                r"Max $|\Delta\hat\theta|$",
-                "Decision agreement",
-            )
-        ),
+        _heading(7, "Four-chain long-run audit, 4000 retained draws per fit"),
+        _row(("Group", "Fits", r"Max $\hat R$", "Min bulk ESS", "Min tail ESS",
+              r"Max $|\Delta\hat\theta|$", "Decision agr.")),
         r"\midrule",
     ]
-    combinations = [(outcome, scenario) for outcome in OUTCOMES for scenario in SCENARIOS]
-    for outcome, scenario in combinations:
-        group = audit[
-            (audit[outcome_col].astype(str) == outcome)
-            & (audit[scenario_col].astype(str) == scenario)
-        ]
-        fits = group[group.record_type == "audit_fit"] if "record_type" in group else group
-        if fits.empty:
-            continue
-        body.append(
-            _row(
-                (
-                    outcome.title(),
-                    scenario,
-                    _num(fits[rhat_col].max()) if not fits.empty else "--",
-                    _num(fits[bulk_col].min(), 0) if not fits.empty else "--",
-                    _num(fits[tail_col].min(), 0) if not fits.empty else "--",
-                    _num(fits[diff_col].abs().max()) if not fits.empty else "--",
-                    _num(fits[agree_col].astype(float).mean()) if not fits.empty else "--",
-                )
-            )
-        )
-    body.append(r"\midrule")
-    for label, selection in (("Prespecified","prespecified"),("Boundary","boundary"),("All","all")):
-        fits = audit[audit.record_type == "audit_fit"]
-        if selection != "all":
-            fits = fits[fits.selection == selection]
-        body.append(_row((label, f"{len(fits)} fits", _num(fits.rhat.max(),4),
-                          _num(fits.ess_bulk.min(),0), _num(fits.ess_tail.min(),0),
-                          _num(fits[diff_col].abs().max(),4),
-                          f"{int(fits.decision_agreement.sum())}/{len(fits)}")))
-    audit_block = _fragment("ll" + "r" * 5, body)
+    fits = audit[audit.record_type == "audit_fit"]
+    diff = _col(fits, "abs_theta_mean_difference", "theta_mean_difference")
+    for outcome in OUTCOMES:
+        for selection in ("prespecified", "boundary"):
+            group = fits[(fits.outcome == outcome) & (fits.selection == selection)]
+            label = f"{outcome.title()}, {selection}"
+            body.append(_audit_row(label, group, diff))
+    body.append(_audit_row("All audited fits", fits, diff))
+    audit_block = _fragment("lrrrrrr", body)
     prod = primary.loc[primary.method == "rps_uip"]
     keys = ["outcome", "scenario", "theta_true", "idx"]
     metrics = ["rhat", "ess_bulk", "n_excluded_fit", "fallback_no_borrow"]
     if prod.empty or prod.duplicated(keys).any() or prod[metrics].isna().any().any():
         raise ValueError("Missing or duplicate primary rPS-UIP diagnostics")
     body = [
-        r"\multicolumn{8}{l}{Primary production fits for rPS-UIP} \\",
-        _row(("Endpoint", "Scenario", "Fits", r"$\widehat R>1.01$", r"Max $\widehat R$",
-              "Min bulk ESS", "Historical exclusions", "Whole-fit fallbacks")),
+        _heading(7, "Two-chain primary production diagnostics for rPS-UIP"),
+        _row(("Endpoint", "Primary fits", r"$\hat R>1.01$", r"Max $\hat R$",
+              "Min bulk ESS", "Unique exclusions", "Whole-fit fallbacks")),
         r"\midrule",
     ]
-    # Count each historical regression only in its rPS-UIP fit.
-    for outcome, scenario in combinations + [("All", "All")]:
-        group = prod
-        if outcome == "All":
-            body.append(r"\midrule")
-        else:
-            group = prod[(prod.outcome == outcome) & (prod.scenario == scenario)]
-            if group.empty:
-                raise ValueError(f"Missing primary fits for {outcome} {scenario}")
-        body.append(_row((outcome.title(), scenario, f"{len(group):,}",
-                          f"{(group.rhat > 1.01).sum():,}", _num(group.rhat.max(), 6),
-                          _num(group.ess_bulk.min(), 6), int(group.n_excluded_fit.sum()),
-                          int(group.fallback_no_borrow.sum()))))
-    return audit_block + r"\par\smallskip" + _fragment("ll" + "r" * 6, body)
+    for outcome in (*OUTCOMES, "Combined"):
+        group = prod if outcome == "Combined" else prod[prod.outcome == outcome]
+        if set(group.scenario) != set(SCENARIOS):
+            raise ValueError(f"Incomplete production diagnostics for {outcome}")
+        body.append(_row((outcome.title(), f"{len(group):,}", f"{(group.rhat > 1.01).sum():,}",
+                          _num(group.rhat.max(), 6), _num(group.ess_bulk.min(), 6),
+                          int(group.n_excluded_fit.sum()), int(group.fallback_no_borrow.sum()))))
+    return audit_block + r"\par\medskip" + _fragment("lrrrrrr", body)
 
 
-def _actg_table(summary: pd.DataFrame, representative: pd.DataFrame | None) -> str:
+def _audit_row(label, group, diff):
+    if group.empty:
+        raise ValueError(f"Missing audit fits for {label}")
+    return _row((label, len(group), _num(group.rhat.max(), 4), _num(group.ess_bulk.min(), 0),
+                 _num(group.ess_tail.min(), 0), _num(group[diff].abs().max(), 4),
+                 f"{int(group.decision_agreement.sum())}/{len(group)}"))
+
+
+def _actg_table(summary: pd.DataFrame, representative: pd.DataFrame | None, raw: pd.DataFrame) -> str:
+    def interval(row, key):
+        med, lo, hi = (_num(row[f"{key}_{suffix}"], 1) for suffix in ("median", "q1", "q3"))
+        return f"{med} ({lo}, {hi})"
+
+    endpoints = {"continuous": "Continuous (SD)", "binary": "Binary (log-odds)"}
+    data = summary.set_index(["outcome", "method", "ddi_sources"], verify_integrity=True)
     body = [
-        r"\multicolumn{9}{l}{\textit{Thirty-partition summary}} \\",
-        _row(
-            (
-                "Endpoint",
-                "Method",
-                "ddI",
-                "MAE",
-                r"95\% EB width",
-                r"Paired $D$",
-                "ddI units",
-                r"Total $M$",
-                "Splits",
-            )
-        ),
+        _heading(7, "Thirty-partition summary"),
+        _row(("", r"\multicolumn{2}{c}{MAE}", "", r"\multicolumn{3}{c}{Median (IQR)}")),
+        r"\cmidrule(lr){2-3}\cmidrule(lr){5-7}",
+        _row(("Method", "1-ddI", "2-ddI", r"Paired $D$", "1-ddI units", "2-ddI units", r"1-ddI total $M$")),
         r"\midrule",
     ]
-    for _, row in summary.sort_values(["outcome", "method", "ddi_sources"]).iterrows():
-        method = METHODS.get(str(row.method), _escape(row.method))
-        ddi = f"{_num(row.ddi_median, 1)} ({_num(row.ddi_q1, 1)}, {_num(row.ddi_q3, 1)})"
-        total = f"{_num(row.M_median, 1)} ({_num(row.M_q1, 1)}, {_num(row.M_q3, 1)})"
-        body.append(
-            _row(
-                (
-                    str(row.outcome).title(),
-                    method,
-                    int(row.ddi_sources),
-                    _num(row.mae),
-                    _num(row.width),
-                    _num(row.D),
-                    ddi,
-                    total,
-                    int(row.splits),
-                )
-            )
-        )
-    if representative is not None and not representative.empty:
-        summary_block = _fragment("ll" + "r" * 7, body, "tiny")
-        body = [r"\multicolumn{10}{l}{\textit{Illustrative partition per-source diagnostics}} \\"]
-        source_col = _col(representative, "source", "source_label", "label", "k")
-        requested = (
-            ("m_k", "m"),
-            ("r_k", "r"),
-            ("rho_k", "rho"),
-            ("rho_star", "rho_k_star"),
-            ("units", "M_k"),
-            ("precision", "P_k"),
-            ("unit_share", "w_k"),
-            ("precision_share", "lambda_k"),
-        )
-        columns = [(names[0], _col(representative, *names)) for names in requested]
-        columns = [(label, col) for label, col in columns if col]
-        labels = {
-            "m_k": r"$m_k$",
-            "r_k": r"$r_k$",
-            "rho_k": r"$\rho_k$",
-            "rho_star": r"$\rho_k^\star$",
-            "units": r"$M_k$",
-            "precision": r"$P_k$",
-            "unit_share": r"$w_k$",
-            "precision_share": r"$\lambda_k$",
-        }
-        body.append(
-            _row(
-                ("Endpoint", "Source", *(labels[label] for label, _ in columns), *([""] * (8 - len(columns))))
-            )
-        )
-        for _, row in representative.iterrows():
-            source = row[source_col] if source_col else row.name
-            values = [
-                _num(row[col], 4 if label in ("rho_k", "rho_star") and 0 < row[col] < 0.001 else 3)
-                for label, col in columns
-            ]
-            body.append(
-                _row(
-                    (
-                        str(row.get("outcome", "")).title(),
-                        _escape(source),
-                        *values,
-                        *([""] * (8 - len(values))),
-                    )
-                )
-            )
-        return summary_block + r"\par\smallskip" + _fragment("ll" + "r" * 8, body, "tiny")
-    return _fragment("ll" + "r" * 7, body, "tiny")
+    for outcome, title in endpoints.items():
+        medians, _, _ = _source_summary(raw, outcome)
+        body.append(_heading(7, f"{title}, median ZDV units for rPS-UIP in 1-ddI pools: {medians[1]:.1f}"))
+        for method in (*PRIMARY[:-1], "no_ps", "rps_uip"):
+            one, two = (data.loc[(outcome, method, k)] for k in (1, 2))
+            if one.splits != 30 or two.splits != 30 or not np.isclose(one.D, two.D):
+                raise ValueError(f"Inconsistent paired ACTG175 summary for {outcome}/{method}")
+            body.append(_row((METHODS[method], _num(one.mae), _num(two.mae), _num(one.D),
+                              interval(one, "ddi"), interval(two, "ddi"), interval(one, "M"))))
+        if outcome == "continuous":
+            body.append(r"\addlinespace")
+    summary_block = _fragment("lrrrrrr", body)
+    if representative is None:
+        return _pending("psuipc_application_rep.csv")
+    rep = representative[(representative.method == "rps_uip") & (representative.ddi_sources == 1)]
+    sources = rep.set_index(["outcome", "source"], verify_integrity=True)
+    columns = ("m_k", "r_k", "rho_star", "units", "precision", "unit_share", "precision_share")
+    body = [
+        _heading(8, "Illustrative partition per-source diagnostics for rPS-UIP"),
+        _row(("Source", "$m_k$", "$r_k$", r"$\rho_k^\star$", "$M_k$", "$P_k$", "$w_k$", r"$\lambda_k$")),
+        r"\midrule",
+    ]
+    for outcome, title in endpoints.items():
+        body.append(_heading(8, title))
+        for source in ("ZDV-mono A", "ZDV-mono B", "ddI-mono"):
+            row = sources.loc[(outcome, source)]
+            values = [_num(row[c], 4 if 0 < row[c] < 0.001 else 3) for c in columns]
+            body.append(_row((source, *values)))
+        if outcome == "continuous":
+            body.append(r"\addlinespace")
+    return summary_block + r"\par\medskip" + _fragment("lrrrrrrr", body)
 
 
 def verify_elsarticle(paths: Sequence[Path]) -> None:
@@ -1290,13 +1067,18 @@ def verify_elsarticle(paths: Sequence[Path]) -> None:
     with tempfile.TemporaryDirectory(prefix="psuipc-tables-") as temp_name:
         temp = Path(temp_name)
         for index, path in enumerate(paths):
+            fragment = path.read_text(encoding="utf-8")
+            if path.name.startswith("si_tab_") and (
+                r"\footnotesize" not in fragment or re.search(r"\\(tiny|scriptsize)\b", fragment)
+            ):
+                raise ValueError(f"Expected footnotesize in {path}")
             source = "\n".join(
                 (
                     r"\documentclass[final,3p,times,number,sort&compress]{elsarticle}",
                     r"\usepackage{booktabs,amsmath,array}",
                     r"\begin{document}",
                     r"\begin{table*}[p]\centering",
-                    path.read_text(encoding="utf-8"),
+                    fragment,
                     r"\end{table*}\clearpage",
                     r"\end{document}",
                     "",
@@ -1319,6 +1101,8 @@ def verify_elsarticle(paths: Sequence[Path]) -> None:
             problems = []
             if completed.returncode:
                 problems.append(f"pdflatex exit {completed.returncode}")
+            if not re.search(r"\(1 page,", log):
+                problems.append("expected a single page")
             if re.search(r"Overfull \\hbox", log):
                 problems.append("overfull horizontal box")
             if "Float too large" in log or r"Overfull \vbox" in log:
@@ -1350,15 +1134,11 @@ def _build_tables(results: Path, docs: Path, app_dir: Path) -> list[Path]:
     if primary is None:
         for outcome in OUTCOMES:
             generated.append(_write(tables, f"tab_oc_{outcome}.tex", _pending("psuipc_summary.csv")))
-        generated.append(_write(tables, "tab_component.tex", _pending("psuipc_summary.csv")))
+        generated.append(_write(tables, "si_tab_component.tex", _pending("psuipc_summary.csv")))
     else:
         for outcome in OUTCOMES:
             generated.append(_write(tables, f"tab_oc_{outcome}.tex", _primary_table(primary, outcome)))
-        generated.append(_write(tables, "tab_component.tex", _component_table(primary)))
-
-    for outcome in OUTCOMES:
-        content = _full_primary_table(primary, outcome) if primary is not None else _pending("psuipc_summary.csv")
-        generated.append(_write(tables, f"si_tab_full_{outcome}.tex", content))
+        generated.append(_write(tables, "si_tab_component.tex", _component_table(primary)))
 
     generated.append(
         _write(
@@ -1392,7 +1172,8 @@ def _build_tables(results: Path, docs: Path, app_dir: Path) -> list[Path]:
         _write(
             tables,
             "si_tab_actg.tex",
-            _actg_table(application, representative) if application is not None else _pending("psuipc_application_summary.csv"),
+            _actg_table(application, representative, _read_csv(app_dir, "application_raw"))
+            if application is not None else _pending("psuipc_application_summary.csv"),
         )
     )
     for path in generated:
