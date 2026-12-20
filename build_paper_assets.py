@@ -827,7 +827,7 @@ def _primary_table(frame: pd.DataFrame, outcome: str) -> str:
         body.append(_row((
             "Worst-case" if i == 0 else "", METHODS[method],
             _num(max(type_i)), _num(min(rejection)), _num(min(coverage)),
-            _num(max(bias)), _num(max(rmse)), "---",
+            _num(max(bias)), _num(max(rmse)), "--",
         )))
     return _fragment("ll" + "r" * 6, body, "small")
 
@@ -1002,7 +1002,7 @@ def _actg_table(summary: pd.DataFrame, representative: pd.DataFrame | None, raw:
         _heading(7, f"Summary across {int(summary.splits.iloc[0])} partitions"),
         _row(("", r"\multicolumn{2}{c}{MAE}", "", r"\multicolumn{3}{c}{Median (IQR)}")),
         r"\cmidrule(lr){2-3}\cmidrule(lr){5-7}",
-        _row(("Method", "1-conf.", "2-conf.", r"Paired $\Delta_{\mathrm{pool}}$", "1-conf. units", "2-conf. units", r"1-conf. total $M$")),
+        _row(("Method", "1-conf.", "2-conf.", r"Paired $\Delta_{\mathrm{pool}}$", "1-conf. units", "2-conf. units", r"1-conf. total $\bar M$")),
         r"\midrule",
     ]
     for outcome, title in endpoints.items():
@@ -1024,7 +1024,7 @@ def _actg_table(summary: pd.DataFrame, representative: pd.DataFrame | None, raw:
     columns = ("m_k", "inc_prob", "units")
     body = [
         _heading(4, "Representative rPS-UIP partition"),
-        _row(("Source", "$m_k$", r"$\Pr(k \in S \mid D,H,X)$", r"$\bar M_k$")),
+        _row(("Source", "$m_k$", r"$\Pr(k \in \mathcal{S} \mid \mathcal{D},\mathcal{H},\mathbf{X})$", r"$\bar M_k$")),
         r"\midrule",
     ]
     for outcome, title in endpoints.items():
