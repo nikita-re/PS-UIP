@@ -576,8 +576,8 @@ def figure_application(summary: pd.DataFrame, raw: pd.DataFrame, docs: Path, pre
         ax.text(0.41, 0.91, f"NB: {reference:.3f}", transform=ax.transAxes,
                 ha="left", va="center", fontsize=9.0,
                 bbox=dict(facecolor="white", edgecolor="none", pad=0.5))
-        ax.set_title(("(a) Continuous CD4 MAE", "(b) Binary (CD4 > 350) MAE")[panel])
-        ax.set_ylabel("Mean absolute error")
+        ax.set_title(("(a) Continuous CD4 deviation", "(b) Binary (CD4 > 350) deviation")[panel])
+        ax.set_ylabel("Mean absolute deviation")
         ax.set_xticks(x, labels)
     ax = axes[1, 0]
     outcome_hatches = ["..", "\\\\"]
