@@ -459,8 +459,8 @@ def save(df, folder, name):
 DATA_URL = "https://raw.githubusercontent.com/cran/speff2trial/master/data/ACTG175.txt"
 COVS = ["age", "wtkg", "karnof", "cd40", "cd80", "symptom"]  # p = 6 covariates
 SEED = 20260701
-NC_CUR, NT_CUR = 50, 100  # current-trial control and treatment sizes
-SRC_CAP = 150  # cap per external source
+NC_CUR, NT_CUR = 70, 100  # current-trial control and treatment sizes
+SRC_CAP = 120  # cap per external source
 
 
 def _fetch(path):
@@ -498,26 +498,19 @@ def reference_effect(df, outcome):
     """Adjusted full-trial reference, sharing observations with each split."""
     import statsmodels.api as sm
 
-    d = df[df.arms.isin([0, 1])]
+    d = df[(df.strat >= 2) & (df.arms.isin([0, 1]))]
     design = np.column_stack([np.ones(len(d)), d.arms, d[COVS]])
     model = sm.OLS if outcome == "continuous" else sm.Logit
     return float(model(d.Yz.to_numpy(), design).fit(disp=False).params[1])
 
 
 def build(df, rng=None, adversarial=False):
-    """Build the current trial and three external control sources.
-
-    The default ("friendly") configuration uses two held-out ZDV-monotherapy sources
-    (the current control regimen; compatible) and one ddI-monotherapy source (a
-    different regimen; conflicting). The "adversarial" configuration reverses the
-    majority, one compatible ZDV-monotherapy source and two conflicting ddI-monotherapy
-    sources, to test the method where most external controls are in conflict.
-    """
+    """Pair experienced trial arms with held-out ZDV and naive alternative regimens."""
     if rng is None:
         rng = np.random.default_rng(SEED)
-    ctrl = df[df.arms == 0]  # ZDV monotherapy = control regimen
-    trt = df[df.arms == 1]  # ZDV + ddI = treatment regimen
-    ddi = df[df.arms == 3]  # ddI monotherapy = a different control regimen (conflict)
+    ctrl = df[(df.arms == 0) & (df.strat >= 2)]
+    trt = df[(df.arms == 1) & (df.strat >= 2)]
+    conf = df[df.arms.isin([2, 3]) & (df.strat == 1)]
     cur_c = rng.choice(ctrl.index, size=NC_CUR, replace=False)
     cur_t = rng.choice(trt.index, size=NT_CUR, replace=False)
     ext = ctrl.drop(index=cur_c)
@@ -544,16 +537,24 @@ def build(df, rng=None, adversarial=False):
         return {"X": Xs, "Y": Ys, "n": len(idx)}
 
     zdv = rng.permutation(ext.index.to_numpy())
-    ddi_idx = rng.permutation(ddi.index.to_numpy())
+    conf_idx = rng.permutation(conf.index.to_numpy())
     if not adversarial:
         h = len(zdv) // 2
-        srcs = [take(zdv[:h]), take(zdv[h:]), take(ddi_idx)]
-        labels = ("ZDV-mono A", "ZDV-mono B", "ddI-mono")
+        srcs = [take(zdv[:h]), take(zdv[h:]), take(conf_idx)]
+        labels = ("ZDV-exp A", "ZDV-exp B", "Naive alt.")
     else:
-        h = len(ddi_idx) // 2
-        srcs = [take(zdv), take(ddi_idx[:h]), take(ddi_idx[h:])]
-        labels = ("ZDV-mono", "ddI-mono A", "ddI-mono B")
+        h = len(conf_idx) // 2
+        srcs = [take(zdv), take(conf_idx[:h]), take(conf_idx[h:])]
+        labels = ("ZDV-exp", "Naive alt. A", "Naive alt. B")
     return cur, srcs, labels
+
+
+def _borrowed_units(model, labels):
+    pairs = list(zip(model.source_diagnostics_, labels))
+    return {
+        name: sum(d["units"] for d, label in pairs if label.startswith(prefix))
+        for name, prefix in (("conflict_units", "Naive"), ("compat_units", "ZDV"))
+    }
 
 
 def application_split(df, outcome, reference, sd, i):
@@ -568,27 +569,25 @@ def application_split(df, outcome, reference, sd, i):
                 tune=1000,
                 chains=2,
                 random_state=method_seed(SEED, i, key),
+                backend="c",
             )
             model.fit(cur["X"], cur["Z"], cur["Y"], sources, _cache=cache)
-            ddi = sum(
-                d["units"]
-                for d, label in zip(model.source_diagnostics_, labels)
-                if label.startswith("ddI")
-            )
             rows.append(
                 dict(
                     outcome=outcome,
                     method=key,
                     split=i,
-                    ddi_sources=count,
+                    conflict_sources=count,
                     reference=reference,
                     estimate=model.theta_mean_,
+                    bias=model.theta_mean_ - reference,
                     error=abs(model.theta_mean_ - reference),
+                    covered=int(model.ci_[0] <= reference <= model.ci_[1]),
                     cd4_difference=sd * model.theta_mean_
                     if outcome == "continuous"
                     else np.nan,
                     width=model.ci_[1] - model.ci_[0],
-                    ddi_units=ddi,
+                    **_borrowed_units(model, labels),
                     M=model.M_,
                     **_fit_info(model),
                     n_excluded_fit=model.n_excluded_fit_,
@@ -607,15 +606,15 @@ def application(args):
         )
         reference = reference_effect(sample, oc)
         blocks = Parallel(n_jobs=args.n_jobs)(
-            delayed(application_split)(sample, oc, reference, sd, i) for i in range(2 if args.quick else 30)
+            delayed(application_split)(sample, oc, reference, sd, i) for i in range(2 if args.quick else 100)
         )
         rows.extend(r for block in blocks for r in block)
     raw = pd.DataFrame(rows)
     save(raw, args.out_dir, "application_raw")
     keys = ["outcome", "method"]
-    paired = raw.pivot(index=keys + ["split"], columns="ddi_sources", values="estimate")
+    paired = raw.pivot(index=keys + ["split"], columns="conflict_sources", values="estimate")
     change = (paired[2] - paired[1]).abs().groupby(level=keys).mean().rename("D")
-    summary = raw.groupby(keys + ["ddi_sources"]).agg(
+    summary = raw.groupby(keys + ["conflict_sources"]).agg(
         splits=("split", "size"),
         max_rhat=("rhat", "max"),
         min_ess_bulk=("ess_bulk", "min"),
@@ -625,11 +624,16 @@ def application(args):
         n_ess_tail_lt_400=("ess_tail", lambda x: (x < 400).sum()),
         n_extended=("mcmc_extended", "sum"),
         reference=("reference", "first"),
+        bias=("bias", "mean"),
         mae=("error", "mean"),
+        coverage=("covered", "mean"),
         width=("width", "mean"),
-        ddi_median=("ddi_units", "median"),
-        ddi_q1=("ddi_units", lambda x: x.quantile(0.25)),
-        ddi_q3=("ddi_units", lambda x: x.quantile(0.75)),
+        conflict_median=("conflict_units", "median"),
+        conflict_q1=("conflict_units", lambda x: x.quantile(0.25)),
+        conflict_q3=("conflict_units", lambda x: x.quantile(0.75)),
+        compat_median=("compat_units", "median"),
+        compat_q1=("compat_units", lambda x: x.quantile(0.25)),
+        compat_q3=("compat_units", lambda x: x.quantile(0.75)),
         M_median=("M", "median"),
         M_q1=("M", lambda x: x.quantile(0.25)),
         M_q3=("M", lambda x: x.quantile(0.75)),
@@ -675,7 +679,8 @@ def pilot_table(folder):
 OUTPUT_NAME = "psuipc_application_rep.csv"
 
 
-def _source_row(outcome, reference, label, source, index, model):
+def _source_row(outcome, reference, labels, source, index, model):
+    label = labels[index]
     diagnostic = model.source_diagnostics_[index]
     units = diagnostic.get("units", 0.0)
     precision = diagnostic.get("precision", 0.0)
@@ -685,11 +690,12 @@ def _source_row(outcome, reference, label, source, index, model):
         "outcome": outcome,
         "method": "rps_uip",
         "seed": SEED,
-        "ddi_sources": 1,
+        "conflict_sources": 1,
+        **_borrowed_units(model, labels),
         "source_index": index + 1,
         "source": label,
-        "source_regimen": "ddI" if label.startswith("ddI") else "ZDV",
-        "compatible": not label.startswith("ddI"),
+        "source_group": "Naive alt." if label.startswith("Naive") else "ZDV-exp",
+        "compatible": not label.startswith("Naive"),
         "n_source": source["n"],
         "reference": reference,
         "theta_mean": model.theta_mean_,
@@ -715,7 +721,7 @@ def _source_row(outcome, reference, label, source, index, model):
 
 
 def representative_application(out: Path, data_path: Path) -> Path:
-    """Fit the fixed friendly partition and write one diagnostic row per source."""
+    """Fit the fixed one-conflict partition and write one diagnostic row per source."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     df, _, _ = load(data_path)
@@ -744,8 +750,8 @@ def representative_application(out: Path, data_path: Path) -> Path:
         if model.backend_used_ != "c":
             raise RuntimeError("The representative application fit did not use C")
         rows.extend(
-            _source_row(outcome, reference, label, source, index, model)
-            for index, (source, label) in enumerate(zip(sources, labels))
+            _source_row(outcome, reference, labels, source, index, model)
+            for index, source in enumerate(sources)
         )
     path = out / OUTPUT_NAME
     pd.DataFrame(rows).to_csv(path, index=False)

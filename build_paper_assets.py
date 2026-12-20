@@ -127,20 +127,21 @@ def _style_handle(key: str, line: bool = True) -> Line2D:
     style = STYLES[key]
     return Line2D(
         [], [], color=style.color, marker=style.marker, markeredgecolor="white",
-        markeredgewidth=0.45, markersize=4.6,
+        markeredgewidth=0.45, markersize=5.2,
         linestyle=style.linestyle if line else "none", linewidth=style.linewidth,
         label=style.label,
     )
 
 
-def _shared_legend(fig, methods: list[str], line: bool = True, *, target=False):
+def _shared_legend(fig, methods: list[str], line: bool = True, *, target=False, ncol=None):
     handles = [_style_handle(method, line) for method in methods]
     if target:
         handles.append(Line2D([], [], color="#303030", ls="--", lw=0.85, label="Target 0.05"))
     return fig.legend(
         handles=handles,
-        loc="lower center", bbox_to_anchor=(0.5, 0.012), ncol=3,
-        fontsize=9 if line else 11, columnspacing=0.95, handletextpad=0.4,
+        loc="lower center", bbox_to_anchor=(0.5, 0.012),
+        ncol=ncol or (len(handles) if len(handles) <= 5 else 3),
+        fontsize=9.5, columnspacing=1.1, handletextpad=0.35,
         handlelength=2.35 if line else 0.8, borderaxespad=0,
     )
 
@@ -345,8 +346,8 @@ def _summary_rows(data, outcome, alternative, method):
 
 def figure_oc_tradeoff(primary: pd.DataFrame, docs: Path, previews: Path | None = None) -> None:
     _require_columns(primary, {"outcome", "scenario", "theta_true", "method", "R", "decision"}, "primary summary")
-    fig, axes = plt.subplots(2, 2, figsize=(6.5, 5.2))
-    fig.subplots_adjust(left=0.109, right=0.985, top=0.93, bottom=0.185, hspace=0.42, wspace=0.30)
+    fig, axes = plt.subplots(2, 2, figsize=(6.5, 5.6))
+    fig.subplots_adjust(left=0.095, right=0.988, top=0.935, bottom=0.125, hspace=0.34, wspace=0.22)
     letters = iter("abcd")
     for row, outcome in enumerate(OUTCOMES):
         for col, alternative in enumerate((False, True)):
@@ -358,14 +359,17 @@ def figure_oc_tradeoff(primary: pd.DataFrame, docs: Path, previews: Path | None 
                 rows = _summary_rows(primary, outcome, alternative, method)
                 rates = rows.decision.to_numpy(float)
                 lower, upper = wilson_interval(rates, rows.R.to_numpy(float))
-                x = np.arange(len(SCENARIOS)) + (index - 2) * 0.19
-                ax.errorbar(
+                x = np.arange(len(SCENARIOS)) + (index - 2) * 0.185
+                _, caps, _ = ax.errorbar(
                     x, rates,
                     yerr=np.maximum(0.0, np.vstack([rates - lower, upper - rates])),
-                    fmt=style.marker, color=style.color, markersize=3.0,
-                    markeredgecolor="white", markeredgewidth=0.4,
-                    elinewidth=0.85, capsize=1.2, linewidth=0, zorder=style.zorder,
+                    fmt=style.marker, color=style.color, markersize=3.14,
+                    markeredgecolor="white", markeredgewidth=0.5,
+                    elinewidth=1.25, capsize=2.0, capthick=0.95, linewidth=0, zorder=style.zorder,
                 )
+                # Matplotlib applies markeredgewidth to caps after capthick.
+                for cap in caps:
+                    cap.set_markeredgewidth(.95)
             ax.set_xlim(-0.55, len(SCENARIOS) - 0.45)
             ax.set_xticks(range(len(SCENARIOS)), SCENARIOS)
             ax.set_ylabel("Rejection rate")
@@ -381,7 +385,7 @@ def figure_oc_tradeoff(primary: pd.DataFrame, docs: Path, previews: Path | None 
                 ]
                 _, upper = wilson_interval(visible.decision, visible.R)
                 ax.set_ylim(-0.04, max(0.12, min(1.05, float(upper.max()) * 1.18)))
-    _shared_legend(fig, OC_METHODS, line=False)
+    _shared_legend(fig, OC_METHODS, line=False, ncol=5)
     _save_figure(fig, "fig_oc_tradeoff", docs, previews)
 
 
@@ -441,19 +445,19 @@ def figure_sweep(sweep: pd.DataFrame, docs: Path, previews: Path | None = None) 
     _save_figure(fig, "fig_sweep", docs, previews)
 
 
-def figure_rpsuip_advantages(primary: pd.DataFrame, calibrated: pd.DataFrame,
+def figure_rpsuip_advantages(second_cell: pd.DataFrame, calibrated: pd.DataFrame,
+                             primary_raw: pd.DataFrame,
                              docs: Path, previews: Path | None = None) -> None:
     agreement = calibrated.loc[
         (calibrated.calibration_rule == "worst_case")
         & (calibrated.test_scenario == "I") & (calibrated.theta_true > 0)
     ].set_index(["outcome", "method"], verify_integrity=True)["rejection"]
-    null = primary.loc[primary.theta_true == 0].set_index(
+    null = second_cell.loc[second_cell.theta_true == 0].set_index(
         ["outcome", "scenario", "method"], verify_integrity=True
     )
-    fig, axes = plt.subplots(2, 2, figsize=(6.5, 5.6),
-                             gridspec_kw={"height_ratios": [1.16, 1]})
-    fig.subplots_adjust(left=.102, right=.984, top=.94, bottom=.16,
-                        wspace=.31, hspace=.36)
+    fig, axes = plt.subplots(2, 2, figsize=(6.5, 5.7))
+    fig.subplots_adjust(left=.095, right=.99, top=.94, bottom=.16,
+                        wspace=.27, hspace=.36)
     for ax in axes.flat:
         ax.grid(False)
     reference = dict(color="#303030", linestyle="--", linewidth=.85, zorder=3)
@@ -483,28 +487,37 @@ def figure_rpsuip_advantages(primary: pd.DataFrame, calibrated: pd.DataFrame,
               xlim=(-.52, 1.52), ylim=(0, max(1.02, agreement.max() * 1.15)))
     power.set_xticks(centers, [o.title() for o in OUTCOMES])
 
-    conflicts = [("continuous", "S4"), ("binary", "S4"), ("binary", "S3")]
+    conflicts = [(o, sc) for o in OUTCOMES for sc in ("S3", "S4")]
+    groups = np.arange(4)
     error.axhline(.05, **reference)
     for i, method in enumerate(SWEEP_METHODS):
         values = [null.at[(o, sc, method), "decision"] for o, sc in conflicts]
-        bars(error, method, np.arange(3) + (i - 1.5) * .22, values, .182,
+        bars(error, method, groups + (i - 1.5) * .24, values, .205,
              rotation=90, floor=.05)
-    error.set(title="(b) Conflict Type I error", ylabel="Type I error",
-              xlim=(-.49, 2.49), ylim=(0, max(.66, max(b.get_height() for b in error.patches)*1.4)))
-    error.set_xticks(range(3), ["Cont. S4", "Bin. S4", "Bin. S3"])
+    error.set(title="(b) Smaller-control conflict Type I error", ylabel="Type I error",
+              xlim=(-.5, 3.5), ylim=(0, 1.4 * max(b.get_height() for b in error.patches)))
+    error.set_xticks(groups, ["Cont. S3", "Cont. S4", "Bin. S3", "Bin. S4"])
 
+    subset = primary_raw.loc[
+        (primary_raw.theta_true == 0) & primary_raw.scenario.isin(["S4", "S5"])
+        & primary_raw.method.isin(SWEEP_METHODS[1:])
+    ]
+    units = subset.groupby(["outcome", "method", "scenario"])[["u0", "u1", "u2"]].mean()
     for ax, letter, outcome in zip(axes[1], "cd", OUTCOMES):
-        values = [null.at[(outcome, sc, "rps_uip"), "mean_M"] for sc in SCENARIOS]
-        bars(ax, "rps_uip", np.arange(len(SCENARIOS)), values, .76, digits=1)
-        ax.axhline(300, **reference)
-        ax.set_title(f"({letter}) {outcome.title()} mean borrowed units")
-        ax.set_ylabel(r"Mean borrowed units $\bar M$" + "\u2080", fontname="DejaVu Sans")
-        ax.set_xticks(range(len(SCENARIOS)), SCENARIOS)
-        ax.set(xlim=(-.66, 7.60), ylim=(0, 345))
+        for i, method in enumerate(SWEEP_METHODS[1:]):
+            s4 = units.loc[outcome, method, "S4"]
+            s5 = units.loc[outcome, method, "S5"]
+            values = [(s4.u0 + s4.u1) / 2, s4.u2, s5.u0, (s5.u1 + s5.u2) / 2]
+            bars(ax, method, groups + (i - 1) * .29, values, .245, digits=1, rotation=90)
+        ax.axvline(1.5, color="#CCCCCC", ls=":", lw=.8)
+        ax.set(title=f"({letter}) {outcome.title()} selective borrowing",
+               ylabel="Mean units per source", xlim=(-.5, 3.5))
+        ax.margins(y=.32)
+        ax.set_xticks(groups, ["S4 Comp.", "S4 Conf.", "S5 Comp.", "S5 Conf."])
 
     methods = [Patch(label=STYLES[m].label, **fill(m)) for m in SWEEP_METHODS]
     lines = [Line2D([], [], label=label, **reference) for label in
-             ("NB (a)", "Target 0.05 (b)", "External pool 300 (c-d)")]
+             ("NB (a)", "Target 0.05 (b)")]
     for handles, y in [(methods, .061), (lines, .014)]:
         fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(.5, y),
                    ncol=len(handles), fontsize=9, columnspacing=1.25,
@@ -512,33 +525,30 @@ def figure_rpsuip_advantages(primary: pd.DataFrame, calibrated: pd.DataFrame,
     _save_figure(fig, "fig_rpsuip_advantages", docs, previews)
 
 
-def _app_value(summary, outcome, method, ddi_sources, column):
+def _app_value(summary, outcome, method, conflict_sources, column):
     rows = summary[
         (summary.outcome == outcome) & (summary.method == method)
-        & (summary.ddi_sources == ddi_sources)
+        & (summary.conflict_sources == conflict_sources)
     ]
     if len(rows) != 1:
-        raise ValueError(f"Expected one ACTG row for {outcome}/{method}/{ddi_sources}")
+        raise ValueError(f"Expected one ACTG row for {outcome}/{method}/{conflict_sources}")
     return float(rows.iloc[0][column])
 
 
 def _source_summary(raw, outcome):
-    rows = raw[(raw.outcome == outcome) & (raw.method == "rps_uip") & (raw.ddi_sources == 1)]
+    rows = raw[(raw.outcome == outcome) & (raw.method == "rps_uip") & (raw.conflict_sources == 1)]
     if rows.empty:
-        raise ValueError(f"ACTG raw results are missing {outcome}/rps_uip/1-ddI rows")
-    ddi = rows.ddi_units.to_numpy(float)
-    zdv = rows.zdv_units.to_numpy(float) if "zdv_units" in rows else np.maximum(rows.M.to_numpy(float) - ddi, 0)
-    medians = np.array([np.median(ddi), np.median(zdv)])
-    lows = medians - np.array([np.quantile(ddi, 0.25), np.quantile(zdv, 0.25)])
-    highs = np.array([np.quantile(ddi, 0.75), np.quantile(zdv, 0.75)]) - medians
-    return medians, lows, highs
+        raise ValueError(f"ACTG raw results are missing {outcome}/rps_uip/1-conflict rows")
+    units = rows[["conflict_units", "compat_units"]].to_numpy(float)
+    low, median, high = np.quantile(units, [.25, .5, .75], axis=0)
+    return median, median - low, high - median
 
 
 def figure_application(summary: pd.DataFrame, raw: pd.DataFrame, docs: Path, previews: Path | None = None) -> None:
-    _require_columns(summary, {"outcome", "method", "ddi_sources", "mae", "D"}, "application summary")
-    _require_columns(raw, {"outcome", "method", "ddi_sources", "ddi_units", "M"}, "application raw")
-    fig, axes = plt.subplots(2, 2, figsize=(6.5, 5.4))
-    fig.subplots_adjust(left=0.109, right=0.985, top=0.925, bottom=0.215, hspace=0.56, wspace=0.33)
+    _require_columns(summary, {"outcome", "method", "conflict_sources", "mae", "D"}, "application summary")
+    _require_columns(raw, {"outcome", "method", "conflict_sources", "conflict_units", "compat_units"}, "application raw")
+    fig, axes = plt.subplots(2, 2, figsize=(6.5, 5.8))
+    fig.subplots_adjust(left=0.109, right=0.985, top=0.925, bottom=0.17, hspace=0.40, wspace=0.33)
     colors = ["#587A9A", "#C66B4E"]
     hatches = ["", "//"]
     x = np.arange(len(APP_METHODS))
@@ -546,6 +556,7 @@ def figure_application(summary: pd.DataFrame, raw: pd.DataFrame, docs: Path, pre
     labels = [METHODS[key] for key in APP_METHODS]
     for panel, outcome in enumerate(OUTCOMES):
         ax = axes[0, panel]
+        reference = _app_value(summary, outcome, "no_borrowing", 1, "mae")
         values_all = []
         for index, count in enumerate((1, 2)):
             values = [_app_value(summary, outcome, method, count, "mae") for method in APP_METHODS]
@@ -554,8 +565,10 @@ def figure_application(summary: pd.DataFrame, raw: pd.DataFrame, docs: Path, pre
                 x + (index - 0.5) * width, values, width - 0.035, color=colors[index],
                 hatch=hatches[index], edgecolor="#26343D", linewidth=0.45,
             )
-        reference = _app_value(summary, outcome, "no_borrowing", 1, "mae")
-        ax.set_ylim(0, max(reference, *values_all) * 1.27)
+            for pos, value in zip(x + (index - .5) * width, values):
+                ax.annotate(f"{value:.3f}", (pos, max(value, reference)), xytext=(0, 3),
+                            textcoords="offset points", ha="center", va="bottom", rotation=90)
+        ax.set_ylim(0, max(reference, *values_all) * 1.85)
         ax.axhline(reference, color="#252525", linestyle="--", linewidth=1, zorder=4)
         # Keep the key above the tallest bar even when the baseline crosses bars.
         ax.plot([0.30, 0.39], [0.91, 0.91], transform=ax.transAxes,
@@ -585,7 +598,7 @@ def figure_application(summary: pd.DataFrame, raw: pd.DataFrame, docs: Path, pre
     positions = np.arange(2)
     source_colors = ["#B87583", "#7291A6"]
     source_hatches = ["xx", "--"]
-    source_labels = ["Conflicting ddI", "Compatible ZDV"]
+    source_labels = ["Conflicting naive", "Compatible ZDV"]
     for source in range(2):
         medians, lows, highs = [], [], []
         for outcome in OUTCOMES:
@@ -600,12 +613,12 @@ def figure_application(summary: pd.DataFrame, raw: pd.DataFrame, docs: Path, pre
             yerr=np.vstack([lows, highs]),
             error_kw={"elinewidth": 0.8, "capsize": 2, "capthick": 0.8},
         )
-    ax.set_title("(d) Borrowed units (1-ddI pool)")
+    ax.set_title("(d) Borrowed units (1-conflict pool)")
     ax.set_ylabel("Borrowed units (median and IQR)")
     ax.set_xticks(positions, ["Continuous", "Binary"])
     for center, height, palette, patterns, names in [
-        (0.22, 0.064, colors, hatches, ["1-ddI", "2-ddI"]),
-        (0.628, 0.064, outcome_colors, outcome_hatches, ["Continuous (SD)", "Binary (log-odds)"]),
+        (0.22, 0.064, colors, hatches, ["1-conflict", "2-conflict"]),
+        (0.69, 0.064, outcome_colors, outcome_hatches, ["Continuous (SD)", "Binary (log-odds)"]),
         (0.5, 0.009, source_colors, source_hatches, source_labels),
     ]:
         handles = [
@@ -980,7 +993,7 @@ def _actg_table(summary: pd.DataFrame, representative: pd.DataFrame | None, raw:
         return f"{med} ({lo}, {hi})"
 
     endpoints = {"continuous": "Continuous (SD)", "binary": "Binary (log-odds)"}
-    keys = ["outcome", "method", "ddi_sources"]
+    keys = ["outcome", "method", "conflict_sources"]
     data = summary.set_index(keys, verify_integrity=True)
     counts = raw.groupby(keys)["split"].nunique().reindex(data.index)
     if not data.splits.eq(counts).all() or data.splits.nunique() != 1:
@@ -989,24 +1002,24 @@ def _actg_table(summary: pd.DataFrame, representative: pd.DataFrame | None, raw:
         _heading(7, f"Summary across {int(summary.splits.iloc[0])} partitions"),
         _row(("", r"\multicolumn{2}{c}{MAE}", "", r"\multicolumn{3}{c}{Median (IQR)}")),
         r"\cmidrule(lr){2-3}\cmidrule(lr){5-7}",
-        _row(("Method", "1-ddI", "2-ddI", r"Paired $\Delta_{\mathrm{pool}}$", "1-ddI units", "2-ddI units", r"1-ddI total $M$")),
+        _row(("Method", "1-conf.", "2-conf.", r"Paired $\Delta_{\mathrm{pool}}$", "1-conf. units", "2-conf. units", r"1-conf. total $M$")),
         r"\midrule",
     ]
     for outcome, title in endpoints.items():
         medians, _, _ = _source_summary(raw, outcome)
-        body.append(_heading(7, f"{title}, median ZDV units for rPS-UIP in 1-ddI pools: {medians[1]:.1f}"))
+        body.append(_heading(7, f"{title}, median compatible ZDV units for rPS-UIP in 1-conflict pools: {medians[1]:.1f}"))
         for method in (*PRIMARY[:-1], "no_ps", "rps_uip"):
             one, two = (data.loc[(outcome, method, k)] for k in (1, 2))
             if not np.isclose(one.D, two.D):
                 raise ValueError(f"Inconsistent paired ACTG175 summary for {outcome}/{method}")
             body.append(_row((METHODS[method], _num(one.mae), _num(two.mae), _num(one.D),
-                              interval(one, "ddi"), interval(two, "ddi"), interval(one, "M"))))
+                              interval(one, "conflict"), interval(two, "conflict"), interval(one, "M"))))
         if outcome == "continuous":
             body.append(r"\addlinespace")
     summary_block = _fragment("lrrrrrr", body, "small")
     if representative is None:
         return _pending("psuipc_application_rep.csv")
-    rep = representative[(representative.method == "rps_uip") & (representative.ddi_sources == 1)]
+    rep = representative[(representative.method == "rps_uip") & (representative.conflict_sources == 1)]
     sources = rep.set_index(["outcome", "source"], verify_integrity=True)
     columns = ("m_k", "inc_prob", "units")
     body = [
@@ -1016,7 +1029,7 @@ def _actg_table(summary: pd.DataFrame, representative: pd.DataFrame | None, raw:
     ]
     for outcome, title in endpoints.items():
         body.append(_heading(4, title))
-        for source in ("ZDV-mono A", "ZDV-mono B", "ddI-mono"):
+        for source in ("ZDV-exp A", "ZDV-exp B", "Naive alt."):
             row = sources.loc[(outcome, source)]
             values = [_num(row[c], 4 if 0 < row[c] < 0.001 else 3) for c in columns]
             body.append(_row((source, *values)))
@@ -1148,6 +1161,7 @@ def _build_tables(results: Path, docs: Path, app_dir: Path) -> list[Path]:
         if "Production output unavailable" in path.read_text(encoding="utf-8"):
             raise ValueError(f"Missing data or schema mismatch for {path}")
     verify_elsarticle(generated)
+    print(f"verify_elsarticle: {len(generated)} tables passed")
     return generated
 
 
@@ -1162,7 +1176,10 @@ def build(results: Path, docs: Path, figures_only: bool = False, *,
     app_raw = _read_csv(app_dir, "application_raw")
     figure_oc_tradeoff(primary, docs, previews)
     figure_sweep(sweep, docs, previews)
-    figure_rpsuip_advantages(primary, _read_csv(results, "calibrated_oc"), docs, previews)
+    figure_rpsuip_advantages(
+        _read_csv(results, "summary_nc60rh5"), _read_csv(results, "calibrated_oc"),
+        _read_csv(results, "primary_raw"), docs, previews,
+    )
     figure_application(app_summary, app_raw, docs, previews)
     if not figures_only:
         _build_tables(results, docs, app_dir)
