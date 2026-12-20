@@ -55,9 +55,8 @@ STYLES = MappingProxyType(
         "ps_power_prior": MethodStyle("Fixed-budget PS-PP", "#B07A13", "-.", "^", "xx"),
         "no_ps": MethodStyle("No-PS UIP", "#8C564B", ":", "P", "oo"),
         "ps_sam": MethodStyle("Matched adaptive mixture", "#AD5034", ":", "X", "--"),
-        "ps_uip_c": MethodStyle("PS-UIP", "#7967A1", "--", "h", "++"),
         "ps_uip_psonly": MethodStyle(
-            r"rPS-UIP ($\rho_k$ only)", "#7967A1", "--", "P", "++"
+            "rPS-UIP (PS only)", "#7967A1", "--", "P", "++"
         ),
         "rps_uip": MethodStyle("rPS-UIP", "#007B65", "-", "D", "", 2.2, 10),
     }
@@ -65,11 +64,7 @@ STYLES = MappingProxyType(
 
 OC_METHODS = ["no_borrowing", "standard_uip", "ps_power_prior", "ps_sam", "rps_uip"]
 SWEEP_METHODS = ["standard_uip", "ps_power_prior", "ps_sam", "rps_uip"]
-PARETO_METHODS = [
-    "no_borrowing", "standard_uip", "ps_power_prior", "no_ps",
-    "ps_sam", "ps_uip_c", "rps_uip",
-]
-APP_METHODS = ["standard_uip", "ps_power_prior", "ps_sam", "ps_uip_c", "rps_uip"]
+APP_METHODS = ["standard_uip", "ps_power_prior", "ps_sam", "rps_uip"]
 
 plt.rcParams.update(
     {
@@ -78,10 +73,11 @@ plt.rcParams.update(
         "mathtext.fontset": "dejavusans",
         "pdf.fonttype": 42,
         "ps.fonttype": 42,
-        "font.size": 8.5,
-        "axes.titlesize": 9.5,
+        "font.size": 9.0,
+        "legend.fontsize": 9,
+        "axes.titlesize": 10,
         "axes.titlepad": 7,
-        "axes.labelsize": 9,
+        "axes.labelsize": 9.5,
         "legend.frameon": False,
         "axes.spines.top": True,
         "axes.spines.right": True,
@@ -143,7 +139,7 @@ def _shared_legend(fig, methods: list[str], line: bool = True, *, target=False):
         handles.append(Line2D([], [], color="#303030", ls="--", lw=0.85, label="Target 0.05"))
     return fig.legend(
         handles=handles,
-        loc="lower center", bbox_to_anchor=(0.5, 0.012), ncol=len(handles),
+        loc="lower center", bbox_to_anchor=(0.5, 0.012), ncol=3,
         columnspacing=0.95, handletextpad=0.4,
         handlelength=2.35 if line else 0.8, borderaxespad=0,
     )
@@ -188,6 +184,12 @@ def assert_no_overlaps(fig, name: str, renderer=None) -> None:
     # Locator objects retain ticks beyond the limits. Only check drawn ticks.
     hidden = set()
     for ax in fig.axes:
+        bars = [bar for container in ax.containers if hasattr(container, "patches")
+                for bar in container.patches if bar.get_visible()]
+        for i, bar in enumerate(bars):
+            box = bar.get_window_extent(renderer)
+            if any(box.overlaps(other.get_window_extent(renderer)) for other in bars[:i]):
+                failures.append(f"bars overlap in {ax.get_title()}")
         markers = list(_marker_boxes(ax))
         for i, mark in enumerate(markers):
             if any(mark.overlaps(other) for other in markers[:i]):
@@ -302,6 +304,21 @@ def _save_figure(fig, basename: str, docs: Path, previews: Path | None = None) -
         fig.savefig(pdf)
     finally:
         fig.canvas.mpl_disconnect(callback)
+    # PyMuPDF is optional for release users. Check actual embedded font sizes
+    # when available, including any small mathtext glyphs.
+    try:
+        import fitz
+    except ImportError:
+        print(f"{pdf.name}: PDF font audit skipped (PyMuPDF unavailable)")
+    else:
+        with fitz.open(pdf) as document:
+            page = document[0]
+            minimum = min(span["size"] for block in page.get_text("dict")["blocks"]
+                          for line in block.get("lines", []) for span in line["spans"])
+            font_floor = 8.8 if basename == "fig_rpsuip_advantages" else 8.2
+            if not math.isclose(page.rect.width, 6.5 * 72, abs_tol=0.01) or minimum < font_floor:
+                raise RuntimeError(f"{pdf.name}: width {page.rect.width} pt, minimum font {minimum} pt")
+            print(f"{pdf.name}: 6.5 in wide, minimum font {minimum:.2f} pt")
     fig.savefig(png, dpi=300)
     with Image.open(png) as image:
         gray = image.convert("L")
@@ -328,8 +345,8 @@ def _summary_rows(data, outcome, alternative, method):
 
 def figure_oc_tradeoff(primary: pd.DataFrame, docs: Path, previews: Path | None = None) -> None:
     _require_columns(primary, {"outcome", "scenario", "theta_true", "method", "R", "decision"}, "primary summary")
-    fig, axes = plt.subplots(2, 2, figsize=(8.2, 5.6))
-    fig.subplots_adjust(left=0.09, right=0.985, top=0.93, bottom=0.185, hspace=0.42, wspace=0.22)
+    fig, axes = plt.subplots(2, 2, figsize=(6.5, 5.2))
+    fig.subplots_adjust(left=0.109, right=0.985, top=0.93, bottom=0.185, hspace=0.42, wspace=0.30)
     letters = iter("abcd")
     for row, outcome in enumerate(OUTCOMES):
         for col, alternative in enumerate((False, True)):
@@ -341,11 +358,11 @@ def figure_oc_tradeoff(primary: pd.DataFrame, docs: Path, previews: Path | None 
                 rows = _summary_rows(primary, outcome, alternative, method)
                 rates = rows.decision.to_numpy(float)
                 lower, upper = wilson_interval(rates, rows.R.to_numpy(float))
-                x = np.arange(len(SCENARIOS)) + (index - 2) * 0.18
+                x = np.arange(len(SCENARIOS)) + (index - 2) * 0.19
                 ax.errorbar(
                     x, rates,
                     yerr=np.maximum(0.0, np.vstack([rates - lower, upper - rates])),
-                    fmt=style.marker, color=style.color, markersize=3.4,
+                    fmt=style.marker, color=style.color, markersize=3.0,
                     markeredgecolor="white", markeredgewidth=0.4,
                     elinewidth=0.85, capsize=1.2, linewidth=0, zorder=style.zorder,
                 )
@@ -370,8 +387,8 @@ def figure_oc_tradeoff(primary: pd.DataFrame, docs: Path, previews: Path | None 
 
 def figure_sweep(sweep: pd.DataFrame, docs: Path, previews: Path | None = None) -> None:
     _require_columns(sweep, {"outcome", "theta_true", "method", "delta", "R", "decision", "rmse"}, "sweep summary")
-    fig, axes = plt.subplots(2, 3, figsize=(8.2, 5.0))
-    fig.subplots_adjust(left=0.09, right=0.985, top=0.92, bottom=0.19, hspace=0.48, wspace=0.31)
+    fig, axes = plt.subplots(2, 3, figsize=(6.5, 4.7))
+    fig.subplots_adjust(left=0.109, right=0.985, top=0.92, bottom=0.245, hspace=0.37, wspace=0.39)
     for row, outcome in enumerate(OUTCOMES):
         for col in range(3):
             ax = axes[row, col]
@@ -395,7 +412,7 @@ def figure_sweep(sweep: pd.DataFrame, docs: Path, previews: Path | None = None) 
                 )
                 curves.append(curve)
             if row == 0:
-                ax.set_title(("Type I error", "Null RMSE", "Alternative rejection")[col])
+                ax.set_title(("Type I error", "Null RMSE", "Alternative rejection")[col], fontsize=9.5)
             ax.set_xticks([-0.8, -0.4, 0, 0.4, 0.8])
             if row == 1:
                 ax.set_xlabel(r"Control drift $\delta$")
@@ -424,139 +441,75 @@ def figure_sweep(sweep: pd.DataFrame, docs: Path, previews: Path | None = None) 
     _save_figure(fig, "fig_sweep", docs, previews)
 
 
-def _place_direct_labels(ax, points) -> None:
-    candidates = [
-        (7, 7, "left", "bottom"), (7, -7, "left", "top"),
-        (-7, 7, "right", "bottom"), (-7, -7, "right", "top"),
-        (11, 0, "left", "center"), (-11, 0, "right", "center"),
-        (0, 11, "center", "bottom"), (0, -11, "center", "top"),
-    ]
-    occupied = []
-    pixels = ax.transData.transform(np.array([[x, y] for x, y, _, _ in points]))
-    renderer = ax.figure.canvas.get_renderer()
-    axes_box = ax.get_window_extent(renderer)
-    for x, y, label, color in points:
-        accepted = None
-        preferred = {
-            "No-PS UIP": [(8, -3, "left", "top")],
-            "PS-UIP": [(-7, -3, "right", "top")],
-            "rPS-UIP": [(7, 5, "left", "bottom")],
-            "Full-borrow UIP": [(-5, -12, "right", "top")],
-        }
-        for dx, dy, ha, va in preferred.get(label, []) + candidates:
-            artist = ax.annotate(
-                label, (x, y), xytext=(dx, dy), textcoords="offset points",
-                ha=ha, va=va, fontsize=8.5, color=color, annotation_clip=False,
-                bbox=dict(facecolor="white", edgecolor="none", pad=0.4),
-            )
-            box = artist.get_window_extent(renderer).expanded(1.04, 1.12)
-            inside_axes = (
-                box.x0 >= axes_box.x0 and box.x1 <= axes_box.x1
-                and box.y0 >= axes_box.y0 and box.y1 <= axes_box.y1
-            )
-            crosses = any(line.get_transform().transform_path(line.get_path()).intersects_bbox(
-                box.padded(ax.figure.dpi / 72), filled=False) for line in ax.lines)
-            if inside_axes and not crosses and not any(box.overlaps(other) for other in occupied) and not any(box.padded(4.2 * ax.figure.dpi / 72).contains(px, py) for px, py in pixels):
-                accepted = box
-                break
-            artist.remove()
-        if accepted is None:
-            raise RuntimeError(f"Could not place non-overlapping label {label!r}")
-        occupied.append(accepted)
+def figure_rpsuip_advantages(primary: pd.DataFrame, calibrated: pd.DataFrame,
+                             docs: Path, previews: Path | None = None) -> None:
+    agreement = calibrated.loc[
+        (calibrated.calibration_rule == "worst_case")
+        & (calibrated.test_scenario == "I") & (calibrated.theta_true > 0)
+    ].set_index(["outcome", "method"], verify_integrity=True)["rejection"]
+    null = primary.loc[primary.theta_true == 0].set_index(
+        ["outcome", "scenario", "method"], verify_integrity=True
+    )
+    fig, axes = plt.subplots(2, 2, figsize=(6.5, 5.6),
+                             gridspec_kw={"height_ratios": [1.16, 1]})
+    fig.subplots_adjust(left=.102, right=.984, top=.94, bottom=.16,
+                        wspace=.31, hspace=.36)
+    for ax in axes.flat:
+        ax.grid(False)
+    reference = dict(color="#303030", linestyle="--", linewidth=.85, zorder=3)
 
+    def fill(method):
+        style = STYLES[method]
+        return dict(facecolor=style.color, hatch=style.hatch, edgecolor="#29343C",
+                    linewidth=.45)
 
-def _pareto_points(primary, outcome):
-    null = primary[(primary.outcome == outcome) & (primary.theta_true == 0)]
-    points = []
-    for method in PARETO_METHODS:
-        rows = null[null.method == method].set_index("scenario")
-        needed = ["I", "S1", "S2", "S3", "S4"]
-        missing = [scenario for scenario in needed if scenario not in rows.index]
-        if missing:
-            raise ValueError(f"primary summary is missing {outcome}/{method}/{missing}")
-        worst = float(rows.loc[["S1", "S2", "S3", "S4"], "rmse"].max())
-        agreement = float(rows.loc["I", "rmse"])
-        points.append((worst, agreement, STYLES[method].label, STYLES[method].color))
-    return points
+    def bars(ax, method, x, values, width, *, digits=3, rotation=0, floor=0):
+        ax.bar(x, values, width, **fill(method))
+        for pos, value, base in zip(x, values, np.maximum(values, floor)):
+            ax.annotate(f"{value:.{digits}f}", (pos, base), xytext=(0, 2.5),
+                        textcoords="offset points", ha="center", va="bottom",
+                        fontsize=9, rotation=rotation)
 
+    power, error = axes[0]
+    centers = np.arange(2)
+    baseline = np.array([agreement.loc[o, "no_borrowing"] for o in OUTCOMES])
+    power.hlines(baseline, centers - .45, centers + .45, **reference)
+    for i, method in enumerate(SWEEP_METHODS[1:]):
+        values = np.array([agreement.loc[o, method] for o in OUTCOMES])
+        # Lift labels that would cross the no-borrowing segment.
+        bars(power, method, centers + (i - 1) * .29, values, .245,
+             floor=np.where(baseline - values < .10, baseline, 0))
+    power.set(title="(a) Calibrated agreement power", ylabel="Alternative rejection",
+              xlim=(-.52, 1.52), ylim=(0, 1.02))
+    power.set_xticks(centers, [o.title() for o in OUTCOMES])
 
-def _borrow_value(primary, outcome, method, scenario):
-    rows = primary[
-        (primary.outcome == outcome) & (primary.theta_true == 0)
-        & (primary.method == method) & (primary.scenario == scenario)
-    ]
-    if len(rows) != 1:
-        raise ValueError(f"Expected one {outcome}/{method}/{scenario} null row")
-    return float(rows.iloc[0].mean_M)
+    conflicts = [("continuous", "S4"), ("binary", "S4"), ("binary", "S3")]
+    error.axhline(.05, **reference)
+    for i, method in enumerate(SWEEP_METHODS):
+        values = [null.at[(o, sc, method), "decision"] for o, sc in conflicts]
+        bars(error, method, np.arange(3) + (i - 1.5) * .22, values, .182,
+             rotation=90, floor=.05)
+    error.set(title="(b) Conflict Type I error", ylabel="Type I error",
+              xlim=(-.49, 2.49), ylim=(0, .66))
+    error.set_xticks(range(3), ["Cont. S4", "Bin. S4", "Bin. S3"])
 
+    for ax, letter, outcome in zip(axes[1], "cd", OUTCOMES):
+        values = [null.at[(outcome, sc, "rps_uip"), "mean_M"] for sc in SCENARIOS]
+        bars(ax, "rps_uip", np.arange(len(SCENARIOS)), values, .76, digits=1)
+        ax.axhline(300, **reference)
+        ax.set_title(f"({letter}) {outcome.title()} mean borrowed units")
+        ax.set_ylabel(r"Mean borrowed units $\bar M$" + "\u2080", fontname="DejaVu Sans")
+        ax.set_xticks(range(len(SCENARIOS)), SCENARIOS)
+        ax.set(xlim=(-.66, 7.60), ylim=(0, 345))
 
-def figure_pareto_borrow(primary: pd.DataFrame, docs: Path, previews: Path | None = None) -> None:
-    _require_columns(primary, {"outcome", "scenario", "theta_true", "method", "rmse", "mean_M"}, "primary summary")
-    fig, axes = plt.subplots(2, 2, figsize=(8.6, 6.7), dpi=300)
-    fig.subplots_adjust(left=0.09, right=0.985, top=0.925, bottom=0.17, hspace=0.52, wspace=0.28)
-    for col, outcome in enumerate(OUTCOMES):
-        ax = axes[0, col]
-        points = _pareto_points(primary, outcome)
-        xs = [point[0] for point in points]
-        ys = [point[1] for point in points]
-        ax.set_xlim(min(xs) - max(np.ptp(xs) * 0.30, 0.025), max(xs) + max(np.ptp(xs) * 0.30, 0.025))
-        ax.set_ylim(min(ys) - np.ptp(ys)*0.38, max(ys) + np.ptp(ys)*0.24)
-        centers = ax.transData.transform(np.column_stack([xs, ys])) * 72 / fig.dpi
-        for i, (method, (x, y, _, _)) in enumerate(zip(PARETO_METHODS, points)):
-            style = STYLES[method]
-            # Fit symbols to the nearest neighbour without shifting estimates.
-            gap = min(np.max(np.abs(centers[i] - pt)) for j, pt in enumerate(centers) if j != i)
-            ax.plot(x, y, linestyle="none", marker=style.marker, color=style.color,
-                    markersize=min(5, (gap - 0.6) / 1.42), markeredgecolor="white",
-                    markeredgewidth=0.2, zorder=style.zorder)
-        frontier = []
-        for x, y in sorted(zip(xs, ys)):
-            if not frontier or y < frontier[-1][1]:
-                frontier.append((x, y))
-        ax.plot(*zip(*frontier), color="#93999e", lw=0.7, zorder=1)
-        ax.figure.canvas.draw()
-        _place_direct_labels(ax, points)
-        ax.set_title(f"({'ab'[col]}) {outcome.title()} precision-robustness frontier")
-        ax.set_xlabel("Worst-case null RMSE (S1-S4)")
-        ax.set_ylabel("Agreement null RMSE")
-        ax.yaxis.set_major_locator(MaxNLocator(nbins=5, prune="lower"))
-
-    borrow_methods = ["ps_uip_psonly", "rps_uip"]
-    for col, outcome in enumerate(OUTCOMES):
-        ax = axes[1, col]
-        x = np.arange(len(SCENARIOS))
-        width = 0.36
-        groups = []
-        for index, method in enumerate(borrow_methods):
-            style = STYLES[method]
-            values = [_borrow_value(primary, outcome, method, scenario) for scenario in SCENARIOS]
-            bars = ax.bar(
-                x + (index - 0.5) * width, values, width, color=style.color,
-                hatch=style.hatch, edgecolor="#29343C", linewidth=0.45,
-                zorder=style.zorder,
-            )
-            groups.append((bars, values))
-        ymax = max(320.0, max(value for _, values in groups for value in values) * 1.23)
-        ax.set_ylim(0, ymax)
-        for bars, values in groups:
-            for bar, value in zip(bars, values):
-                ax.text(
-                    bar.get_x() + bar.get_width() / 2, value + ymax * 0.018,
-                    "0" if abs(value) < 0.05 else f"{value:.1f}",
-                    ha="center", va="bottom", fontsize=8.5,
-                    rotation=90, clip_on=False, bbox=dict(facecolor="white", edgecolor="none", pad=0.2),
-                )
-        ax.axhline(300, color="#303030", linestyle="--", linewidth=0.85)
-        ax.set_title(f"({'cd'[col]}) {outcome.title()} mean borrowed units")
-        ax.set_xticks(x, SCENARIOS)
-        ax.set_ylabel(r"Mean borrowed units $\bar M_0$")
-    handles = [
-        Patch(facecolor=STYLES[m].color, edgecolor="#29343C", hatch=STYLES[m].hatch, label=STYLES[m].label)
-        for m in borrow_methods
-    ]
-    handles.append(Line2D([], [], color="#303030", linestyle="--", label="Full-borrow UIP cap (300)"))
-    fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 0.01), ncol=3, columnspacing=1.2, handletextpad=0.5, borderaxespad=0)
-    _save_figure(fig, "fig_pareto_borrow", docs, previews)
+    methods = [Patch(label=STYLES[m].label, **fill(m)) for m in SWEEP_METHODS]
+    lines = [Line2D([], [], label=label, **reference) for label in
+             ("No borrowing (a)", "Target 0.05 (b)", "Full-borrow UIP cap 300 (c-d)")]
+    for handles, y in [(methods, .061), (lines, .014)]:
+        fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(.5, y),
+                   ncol=len(handles), fontsize=9, columnspacing=1.25,
+                   handlelength=1.6, handletextpad=.5, borderaxespad=0)
+    _save_figure(fig, "fig_rpsuip_advantages", docs, previews)
 
 
 def _app_value(summary, outcome, method, ddi_sources, column):
@@ -584,13 +537,13 @@ def _source_summary(raw, outcome):
 def figure_application(summary: pd.DataFrame, raw: pd.DataFrame, docs: Path, previews: Path | None = None) -> None:
     _require_columns(summary, {"outcome", "method", "ddi_sources", "mae", "D"}, "application summary")
     _require_columns(raw, {"outcome", "method", "ddi_sources", "ddi_units", "M"}, "application raw")
-    fig, axes = plt.subplots(2, 2, figsize=(8.8, 6.2))
-    fig.subplots_adjust(left=0.09, right=0.985, top=0.925, bottom=0.18, hspace=0.56, wspace=0.27)
+    fig, axes = plt.subplots(2, 2, figsize=(6.5, 5.4))
+    fig.subplots_adjust(left=0.109, right=0.985, top=0.925, bottom=0.215, hspace=0.56, wspace=0.33)
     colors = ["#587A9A", "#C66B4E"]
     hatches = ["", "//"]
     x = np.arange(len(APP_METHODS))
-    width = 0.45
-    labels = ["Full-borrow\nUIP", "PS-PP", "Adaptive\nmixture", "PS-UIP", "rPS-UIP"]
+    width = 0.43
+    labels = ["Full-borrow\nUIP", "PS-PP", "Adaptive\nmixture", "rPS-UIP"]
     for panel, outcome in enumerate(OUTCOMES):
         ax = axes[0, panel]
         values_all = []
@@ -598,20 +551,20 @@ def figure_application(summary: pd.DataFrame, raw: pd.DataFrame, docs: Path, pre
             values = [_app_value(summary, outcome, method, count, "mae") for method in APP_METHODS]
             values_all.extend(values)
             ax.bar(
-                x + (index - 0.5) * width, values, width, color=colors[index],
+                x + (index - 0.5) * width, values, width - 0.035, color=colors[index],
                 hatch=hatches[index], edgecolor="#26343D", linewidth=0.45,
             )
         reference = _app_value(summary, outcome, "no_borrowing", 1, "mae")
         ax.set_ylim(0, max(reference, *values_all) * 1.27)
         ax.axhline(reference, color="#252525", linestyle="--", linewidth=1, zorder=4)
         # Keep the key above the tallest bar even when the baseline crosses bars.
-        ax.plot([0.50, 0.59], [0.91, 0.91], transform=ax.transAxes,
+        ax.plot([0.30, 0.39], [0.91, 0.91], transform=ax.transAxes,
                 color="#252525", linestyle="--", linewidth=1)
-        ax.text(0.61, 0.91, f"No borrowing: {reference:.3f}", transform=ax.transAxes,
-                ha="left", va="center", fontsize=8.5,
+        ax.text(0.41, 0.91, f"No borrowing: {reference:.3f}", transform=ax.transAxes,
+                ha="left", va="center", fontsize=9.0,
                 bbox=dict(facecolor="white", edgecolor="none", pad=0.5))
         ax.set_title(("(a) Continuous CD4 MAE", "(b) Binary (CD4 > 350) MAE")[panel])
-        ax.set_ylabel(r"$|\hat\theta-\theta^\star|$")
+        ax.set_ylabel("Mean absolute error")
         ax.set_xticks(x, labels)
     ax = axes[1, 0]
     outcome_hatches = ["..", "\\\\"]
@@ -619,14 +572,14 @@ def figure_application(summary: pd.DataFrame, raw: pd.DataFrame, docs: Path, pre
     for index, outcome in enumerate(OUTCOMES):
         values = [_app_value(summary, outcome, method, 2, "D") for method in APP_METHODS]
         bars = ax.bar(
-            x + (index - 0.5) * width, values, width, color=outcome_colors[index],
+            x + (index - 0.5) * width, values, width - 0.035, color=outcome_colors[index],
             hatch=outcome_hatches[index], edgecolor="#26343D", linewidth=0.45,
         )
-        ax.bar_label(bars, fmt="%.3f", padding=3, fontsize=8.5, rotation=90,
+        ax.bar_label(bars, fmt="%.3f", padding=3, fontsize=9.0, rotation=90,
                      bbox=dict(facecolor="white", edgecolor="none", pad=0.2))
     ax.margins(y=0.34)
     ax.set_title("(c) Paired estimate shift D")
-    ax.set_ylabel(r"$D=30^{-1}\sum |\hat\theta_{\rm 2-ddI}-\hat\theta_{\rm 1-ddI}|$")
+    ax.set_ylabel("Mean absolute shift")
     ax.set_xticks(x, labels)
     ax = axes[1, 1]
     positions = np.arange(2)
@@ -650,17 +603,17 @@ def figure_application(summary: pd.DataFrame, raw: pd.DataFrame, docs: Path, pre
     ax.set_title("(d) Borrowed units (1-ddI pool)")
     ax.set_ylabel("Borrowed units (median and IQR)")
     ax.set_xticks(positions, ["Continuous", "Binary"])
-    for center, palette, patterns, names in [
-        (0.12, colors, hatches, ["1-ddI", "2-ddI"]),
-        (0.445, outcome_colors, outcome_hatches, ["Continuous (SD)", "Binary (log-odds)"]),
-        (0.817, source_colors, source_hatches, source_labels),
+    for center, height, palette, patterns, names in [
+        (0.22, 0.064, colors, hatches, ["1-ddI", "2-ddI"]),
+        (0.628, 0.064, outcome_colors, outcome_hatches, ["Continuous (SD)", "Binary (log-odds)"]),
+        (0.5, 0.009, source_colors, source_hatches, source_labels),
     ]:
         handles = [
             Patch(facecolor=color, edgecolor="#26343D", hatch=hatch, label=name)
             for color, hatch, name in zip(palette, patterns, names)
         ]
-        fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(center, 0.025),
-                   ncol=2, columnspacing=1, handletextpad=0.45, borderaxespad=0, fontsize=8.5)
+        fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(center, height),
+                   ncol=2, columnspacing=1, handletextpad=0.45, borderaxespad=0, fontsize=9.0)
     _save_figure(fig, "fig_application", docs, previews)
 
 
@@ -674,7 +627,7 @@ METHODS = {
     "ps_power_prior": "Fixed-budget PS-PP",
     "no_ps": "No-PS UIP",
     "ps_sam": "Matched adaptive mixture",
-    "ps_uip_c": "PS-UIP",
+    "ps_uip_c": "rPS-UIP (Gaussian)",
     "ps_uip_psonly": r"rPS-UIP ($\rho_k$ only)",
     "rps_uip": "rPS-UIP",
 }
@@ -763,7 +716,7 @@ def _row(values: Iterable[object]) -> str:
 
 
 def _fragment(columns: str, body: Sequence[str], size: str = "footnotesize") -> str:
-    sep = "2.8pt" if size == "footnotesize" else "0.4pt"
+    sep = "2.8pt" if size == "footnotesize" else "3.2pt"
     return "\n".join(
         (
             rf"\begingroup\{size}\setlength{{\tabcolsep}}{{{sep}}}%",
@@ -820,10 +773,8 @@ def _primary_table(frame: pd.DataFrame, outcome: str) -> str:
                 "Type I (MCSE)",
                 "Alt. rej.",
                 r"$\mathrm{Cov}_0$",
-                r"$\mathrm{Cov}_+$",
                 r"$\mathrm{Bias}_0$",
                 r"$\mathrm{RMSE}_0$",
-                r"$\mathrm{RMSE}_+$",
                 r"$\bar M_0$",
             )
         ),
@@ -834,9 +785,7 @@ def _primary_table(frame: pd.DataFrame, outcome: str) -> str:
                 r"$\to0.05$",
                 r"$\uparrow^{*}$",
                 r"$\to0.95$",
-                r"$\to0.95$",
                 r"$\to0$",
-                r"$\downarrow$",
                 r"$\downarrow$",
                 "",
             )
@@ -858,10 +807,8 @@ def _primary_table(frame: pd.DataFrame, outcome: str) -> str:
                         _rate_mcse(null),
                         _num(alt["decision"]),
                         _num(null["coverage"]),
-                        _num(alt["coverage"]),
                         _num(null["bias"]),
                         _num(null["rmse"]),
-                        _num(alt["rmse"]),
                         _num(null["mean_M"], 1),
                     )
                 )
@@ -869,7 +816,7 @@ def _primary_table(frame: pd.DataFrame, outcome: str) -> str:
             used = True
         if used and scenario != SCENARIOS[-1]:
             body.append(r"\addlinespace")
-    return _fragment("ll" + "r" * 8, body, "scriptsize")
+    return _fragment("ll" + "r" * 6, body, "small")
 
 
 def _paired_table(frame, scenarios, methods, *, mcse=False, binary_alt=False, settings=False):
@@ -980,7 +927,7 @@ def _mcmc_table(audit: pd.DataFrame, primary: pd.DataFrame) -> str:
             label = f"{outcome.title()}, {selection}"
             body.append(_audit_row(label, group, diff))
     body.append(_audit_row("All audited fits", fits, diff))
-    audit_block = _fragment("lrrrrrr", body)
+    audit_block = _fragment("lrrrrrr", body, "small")
     prod = primary.loc[primary.method == "rps_uip"]
     keys = ["outcome", "scenario", "theta_true", "idx"]
     metrics = ["rhat", "ess_bulk", "n_excluded_fit", "fallback_no_borrow"]
@@ -999,7 +946,7 @@ def _mcmc_table(audit: pd.DataFrame, primary: pd.DataFrame) -> str:
         body.append(_row((outcome.title(), f"{len(group):,}", f"{(group.rhat > 1.01).sum():,}",
                           _num(group.rhat.max(), 6), _num(group.ess_bulk.min(), 6),
                           int(group.n_excluded_fit.sum()), int(group.fallback_no_borrow.sum()))))
-    return audit_block + r"\par\medskip" + _fragment("lrrrrrr", body)
+    return audit_block + r"\par\medskip" + _fragment("lrrrrrr", body, "small")
 
 
 def _audit_row(label, group, diff):
@@ -1035,7 +982,7 @@ def _actg_table(summary: pd.DataFrame, representative: pd.DataFrame | None, raw:
                               interval(one, "ddi"), interval(two, "ddi"), interval(one, "M"))))
         if outcome == "continuous":
             body.append(r"\addlinespace")
-    summary_block = _fragment("lrrrrrr", body)
+    summary_block = _fragment("lrrrrrr", body, "small")
     if representative is None:
         return _pending("psuipc_application_rep.csv")
     rep = representative[(representative.method == "rps_uip") & (representative.ddi_sources == 1)]
@@ -1054,7 +1001,7 @@ def _actg_table(summary: pd.DataFrame, representative: pd.DataFrame | None, raw:
             body.append(_row((source, *values)))
         if outcome == "continuous":
             body.append(r"\addlinespace")
-    return summary_block + r"\par\medskip" + _fragment("lrrrrrrr", body)
+    return summary_block + r"\par\medskip" + _fragment("lrrrrrrr", body, "small")
 
 
 def verify_elsarticle(paths: Sequence[Path]) -> None:
@@ -1068,10 +1015,10 @@ def verify_elsarticle(paths: Sequence[Path]) -> None:
         temp = Path(temp_name)
         for index, path in enumerate(paths):
             fragment = path.read_text(encoding="utf-8")
-            if path.name.startswith("si_tab_") and (
-                r"\footnotesize" not in fragment or re.search(r"\\(tiny|scriptsize)\b", fragment)
-            ):
-                raise ValueError(f"Expected footnotesize in {path}")
+            expected = "small" if path.name.startswith(("tab_oc_", "si_tab_mcmc", "si_tab_actg")) else "footnotesize"
+            sizes = re.findall(r"\\begingroup\\(\w+)", fragment)
+            if not sizes or set(sizes) != {expected} or re.search(r"\\(tiny|scriptsize)\b", fragment):
+                raise ValueError(f"Expected {expected} in {path}")
             source = "\n".join(
                 (
                     r"\documentclass[final,3p,times,number,sort&compress]{elsarticle}",
@@ -1194,7 +1141,7 @@ def build(results: Path, docs: Path, figures_only: bool = False, *,
     app_raw = _read_csv(app_dir, "application_raw")
     figure_oc_tradeoff(primary, docs, previews)
     figure_sweep(sweep, docs, previews)
-    figure_pareto_borrow(primary, docs, previews)
+    figure_rpsuip_advantages(primary, _read_csv(results, "calibrated_oc"), docs, previews)
     figure_application(app_summary, app_raw, docs, previews)
     if not figures_only:
         _build_tables(results, docs, app_dir)

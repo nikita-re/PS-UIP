@@ -1,8 +1,8 @@
-# PS-UIP / rPS-UIP: Robust Propensity-Score-Calibrated Unit Information Prior
+# rPS-UIP: Robust Propensity-Score-Calibrated Unit Information Prior
 
 ## 1. Repository Overview
 
-This repository provides the reference Python and C11 implementation for **PS-UIP** and its heavy-tailed Student-$t$ extension **rPS-UIP** (*A robust propensity-score-calibrated unit information prior for borrowing from multiple external control sources in randomized clinical trials*), a three-stage empirical Bayes framework for augmenting the control arm of a randomized controlled trial with patient-level external controls.
+This repository provides the reference Python and C11 implementation for **rPS-UIP** (*A robust propensity-score-calibrated unit information prior for borrowing from multiple external control sources in randomized clinical trials*), a three-stage empirical Bayes framework for augmenting the control arm of a randomized controlled trial with patient-level external controls.
 
 1. **Stage 1 (Moment-calibrated covariate transport and sandwich summary):** Study-membership propensity-score screening defines common covariate support, ridge-stabilized entropy balancing aligns first and marginal second covariate moments within numerical tolerance (falling back sequentially to first-moment balance and winsorized membership-odds weights when needed), and fixed-weight HC3 (continuous) or weakly $L_2$-penalized logistic (binary) sandwich estimation quantifies transported intercept uncertainty.
 2. **Stage 2 (Conflict-screened two-resolution discounting):** Control-only summaries are compared at the concurrent-control covariate mean via source-specific ($T_k \to \rho_k$) and conflict-screened pooled ($T_g \to \rho_g$) discrepancies using a fixed-weight plug-in working pooled variance, assigning $\rho_k^\star = \min(\rho_k, \rho_g)$.
@@ -27,7 +27,7 @@ Manuscript source files, compiled binaries, and generated simulation outputs (`r
 
 ## 2. Quick Start: Calling rPS-UIP in a New Study
 
-`methods.py` is self-contained and implements scikit-learn-compatible estimators (`BaseEstimator` with `.fit()`), including `RPSUIPEstimator` (recommended Student-$t_3$ default) and `PSUIPEstimator` (Gaussian):
+`methods.py` is self-contained and implements scikit-learn-compatible estimators (`BaseEstimator` with `.fit()`), led by `RPSUIPEstimator` (with the Gaussian special case available via `PSUIPEstimator`):
 
 ```python
 import numpy as np
