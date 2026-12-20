@@ -870,18 +870,29 @@ def _heading(n: int, title: str) -> str:
     return rf"\multicolumn{{{n}}}{{@{{}}l}}{{\textit{{{title}}}}} \\"
 
 
-def _cutoff(value: float) -> str:
-    count = round(value * 600)
-    if not 0 <= count <= 600 or abs(count / 600 - value) >= 1e-6:
-        raise ValueError(f"Cutoff {value} is off the 600-draw grid")
-    return f"{count}/600 ({value:.3f})"
+def _cutoff(value: float, retained_draws=None) -> str:
+    # Older CSVs omit draw counts. Only infer a grid in that case.
+    grids = (2000, 600) if retained_draws is None else (retained_draws,)
+    for denom in grids:
+        if denom > 0 and int(denom) == denom and 0 <= value <= 1:
+            denom = int(denom)
+            count = round(value * denom)
+            if abs(count / denom - value) < 1e-6:
+                return f"{count}/{denom} ({value:.3f})"
+    raise ValueError(f"Cutoff {value} is off the retained-draw grid {grids}")
 
 
 def _calibrated_table(frame: pd.DataFrame) -> str:
     scenario_col = _col(frame, "scenario", "test_scenario")
     method_col = _col(frame, "method", "estimator")
     rule_col = _col(frame, "calibration", "calibration_rule", "threshold_rule", "null_set")
+    denom_col = _col(frame, "cutoff_retained_draws", "retained_draws")
     threshold_col = _col(frame, "c_alpha", "threshold", "calibrated_threshold")
+    legacy_grid = None
+    if threshold_col and not denom_col:
+        values = frame[threshold_col].to_numpy(float)
+        if np.any(abs(np.round(values * 2000) / 2000 - values) >= 1e-6):
+            legacy_grid = 600
     rejection_col = _col(frame, "rejection", "rejection_rate", "decision", "test_rejection")
     cal_i = _col(frame, "calibration_I_rejection", "calibration_i_rejection")
     drift = _col(frame, "calibration_drift_rejection")
@@ -906,20 +917,24 @@ def _calibrated_table(frame: pd.DataFrame) -> str:
                     mask = rows.theta_true > 0 if alt else rows.theta_true.abs() < 1e-10
                     rates.append(_num(rows.loc[mask & (rows[scenario_col] == scenario), rejection_col].item()))
                 body.append(_row((label if index == 0 else "", METHODS[method],
-                                  _cutoff(item[threshold_col]), _num(item[cal_i]), _num(item[drift]), *rates)))
+                                  _cutoff(item[threshold_col], item[denom_col] if denom_col else legacy_grid), _num(item[cal_i]), _num(item[drift]), *rates)))
             if rule == "agreement_I" or outcome != OUTCOMES[-1]:
                 body.append(r"\addlinespace")
     return _fragment("llrrrrrrr", body)
 
 
 def _mcmc_table(audit: pd.DataFrame, primary: pd.DataFrame) -> str:
+    fits = audit[audit.record_type == "audit_fit"]
+    counts = fits.retained_draws
+    length = str(int(counts.min()))
+    if counts.max() != counts.min():
+        length += f" to {int(counts.max())}"
     body = [
-        _heading(7, "Four-chain long-run audit, 4000 retained draws per fit"),
+        _heading(7, f"Four-chain long-run audit, {length} retained draws per fit"),
         _row(("Group", "Fits", r"Max $\hat R$", "Min bulk ESS", "Min tail ESS",
               r"Max $|\Delta\hat\theta|$", "Decision agr.")),
         r"\midrule",
     ]
-    fits = audit[audit.record_type == "audit_fit"]
     diff = _col(fits, "abs_theta_mean_difference", "theta_mean_difference")
     for outcome in OUTCOMES:
         for selection in ("prespecified", "boundary"):

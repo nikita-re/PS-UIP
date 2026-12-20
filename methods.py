@@ -472,6 +472,8 @@ class _TrialEstimator(BaseEstimator):
         draws=1000,
         tune=1000,
         chains=2,
+        min_ess=400.0,
+        max_rhat=1.01,
         random_state=7,
         backend="auto",
         transport="ebal",
@@ -488,6 +490,8 @@ class _TrialEstimator(BaseEstimator):
         self.draws = draws
         self.tune = tune
         self.chains = chains
+        self.min_ess = min_ess
+        self.max_rhat = max_rhat
         self.random_state = random_state
         self.backend = backend
 
@@ -595,44 +599,68 @@ class _TrialEstimator(BaseEstimator):
                 df,
                 100.0,
                 6.25,
-                int(self.draws),
-                int(self.tune),
+                int(draws),
+                int(tune),
                 seed,
             )
 
-        chains = []
-        self.chain_seeds_ = []
-        for stream in np.random.SeedSequence(self.random_state).spawn(self.chains):
-            seed, other, select = map(int, stream.generate_state(3))
-            self.chain_seeds_.append(seed)
-            th = draw(seed, self.P_H_ or 0.01)
+        def diagnostics(samples):
+            if self.chains < 2:
+                return (np.nan,) * 3  # Single-chain pilot only.
+            import arviz as az
+
+            if samples.shape[1] < 4 or not np.isfinite(samples).all():
+                return (np.nan,) * 3
+            return (
+                float(az.rhat(samples, method="rank")),
+                float(az.ess(samples, method="bulk")),
+                float(az.ess(samples, method="tail", prob=(0.05, 0.95))),
+            )
+
+        draws, tune = self.draws, self.tune
+        root = np.random.SeedSequence(self.random_state)
+        self.mcmc_extended_ = False
+        while True:
+            # Spawn fresh streams on every retry. Restart both SAM components
+            # together so selection always uses equally long, checked streams.
+            seeds = [tuple(map(int, child.generate_state(3)))
+                     for child in root.spawn(self.chains)]
+            self.chain_seeds_ = [seed for seed, _, _ in seeds]
+            samples = np.stack([draw(seed, self.P_H_ or 0.01)
+                                for seed in self.chain_seeds_])
+            self.component_diagnostics_ = {}
             if self.mixture_weight_ is not None:
-                # Exact Bernoulli selection between two independent posterior
-                # streams. Both component priors share the historical center.
-                vague = draw(other, 1 / self.vague_sd**2)
-                th = np.where(
-                    np.random.default_rng(select).random(self.draws)
-                    < self.mixture_weight_,
-                    th,
-                    vague,
-                )
-            chains.append(th)
-        self.chains_ = np.stack(chains)
+                vague = np.stack([draw(other, 1 / self.vague_sd**2)
+                                  for _, other, _ in seeds])
+                self.component_diagnostics_ = {
+                    "informative": diagnostics(samples),
+                    "vague": diagnostics(vague),
+                }
+                uniforms = np.stack([np.random.default_rng(select).random(draws)
+                                     for _, _, select in seeds])
+                samples = np.where(uniforms < self.mixture_weight_, samples, vague)
+            final = diagnostics(samples)
+            checks = [final, *self.component_diagnostics_.values()]
+            if self.chains == 1 or all(
+                np.isfinite((r, bulk, tail)).all() and r <= self.max_rhat
+                and min(bulk, tail) >= self.min_ess for r, bulk, tail in checks
+            ):
+                break
+            if draws >= 128000:
+                raise RuntimeError(f"{self.method} failed convergence at {draws} draws: {checks}")
+            self.mcmc_extended_ = True
+            draws *= 2
+            tune *= 2
+
+        self.draws_, self.tune_ = draws, tune
+        self.rhat_, self.ess_bulk_, self.ess_tail_ = final
+        self.chains_ = samples
         self.samples_ = th = self.chains_.ravel()
         self.theta_mean_ = float(th.mean())
         self.theta_sd_ = float(th.std(ddof=1))
         self.ci_ = tuple(np.quantile(th, [0.025, 0.975]))
         self.prob_superiority_ = float(np.mean(th > 0))
         self.decision_ = int(self.prob_superiority_ > DECISION_CUT)
-        self.rhat_ = self.ess_bulk_ = self.ess_tail_ = np.nan
-        if self.chains >= 2 and self.draws >= 4:
-            import arviz as az
-
-            self.rhat_ = float(az.rhat(self.chains_, method="rank"))
-            self.ess_bulk_ = float(az.ess(self.chains_, method="bulk"))
-            self.ess_tail_ = float(
-                az.ess(self.chains_, method="tail", prob=(0.05, 0.95))
-            )
         return self
 
     def _prior(self, X, Y, src, cache):

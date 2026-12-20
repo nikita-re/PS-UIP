@@ -254,6 +254,31 @@ SETTINGS = [
 ]
 
 
+def _diagnostic_stats(rhat, bulk, tail):
+    return dict(
+        max_rhat=np.max(rhat), min_ess_bulk=np.min(bulk), min_ess_tail=np.min(tail),
+        n_rhat_gt_1_01=int(np.sum(rhat > 1.01)),
+        n_ess_bulk_lt_400=int(np.sum(bulk < 400)),
+        n_ess_tail_lt_400=int(np.sum(tail < 400)),
+    )
+
+
+def _summary(group):
+    return _diagnostic_stats(group.rhat, group.ess_bulk, group.ess_tail)
+
+
+def _fit_info(model):
+    info = dict(
+        chains=model.chains, tune=model.tune_, draws_per_chain=model.draws_,
+        retained_draws=model.samples_.size, mcmc_extended=model.mcmc_extended_,
+        rhat=model.rhat_, ess_bulk=model.ess_bulk_, ess_tail=model.ess_tail_,
+    )
+    for component, diagnostics in model.component_diagnostics_.items():
+        for key, value in zip(("rhat", "ess_bulk", "ess_tail"), diagnostics):
+            info[f"{component}_{key}"] = value
+    return info
+
+
 def replicate(mode, outcome, scenario, theta, idx, quick):
     sweep = mode == "sweep"
     base = 20260629 if sweep else 20260627
@@ -264,7 +289,6 @@ def replicate(mode, outcome, scenario, theta, idx, quick):
         "I" if sweep else scenario, outcome, theta, *sizes, rng, **overrides
     )
     cur = data["current"]
-    length = 300
     options = [(m, m, {}) for m in METHOD_SETS.get(mode, METHOD_SETS["main"])]
     if sweep:
         options = [(m,m,{}) for m in ("standard_uip","ps_power_prior","ps_sam","rps_uip")]
@@ -290,8 +314,8 @@ def replicate(mode, outcome, scenario, theta, idx, quick):
         model = ESTIMATORS[key](
             outcome,
             random_state=seed,
-            draws=32 if quick else length,
-            tune=20 if quick else (150 if pilot else length),
+            draws=300 if pilot else 1000,
+            tune=150 if pilot else 1000,
             chains=1 if pilot else 2,
             backend="c",
             **kwargs,
@@ -311,9 +335,7 @@ def replicate(mode, outcome, scenario, theta, idx, quick):
                 ci_hi=model.ci_[1],
                 theta_mean=model.theta_mean_,
                 M_mean=model.M_,
-                rhat=model.rhat_,
-                ess_bulk=model.ess_bulk_,
-                ess_tail=model.ess_tail_,
+                **_fit_info(model),
                 idx=idx,
                 seed=seed,
                 n_excluded_fit=model.n_excluded_fit_,
@@ -356,9 +378,8 @@ def aggregate(raw):
                 "bias": float(err.mean()),
                 "rmse": float(np.sqrt((err**2).mean())),
                 "mean_M": float(ok["M_mean"].astype(float).mean()),
-                "max_rhat": ok.rhat.max(),
-                "min_ess_bulk": ok.ess_bulk.min(),
-                "min_ess_tail": ok.ess_tail.min(),
+                **_summary(ok),
+                "n_extended": int(ok.mcmc_extended.sum()),
                 "n_excluded_fit_total": ok.n_excluded_fit.sum(),
                 "fallback_rate": ok.fallback_no_borrow.mean(),
                 "mean_rhat": float(ok["rhat"].astype(float).mean()),
@@ -509,8 +530,8 @@ def application_split(df, outcome, reference, sd, i):
         for key, cls in ESTIMATORS.items():
             model = cls(
                 outcome,
-                draws=800,
-                tune=800,
+                draws=1000,
+                tune=1000,
                 chains=2,
                 random_state=method_seed(SEED, i, key),
             )
@@ -535,9 +556,7 @@ def application_split(df, outcome, reference, sd, i):
                     width=model.ci_[1] - model.ci_[0],
                     ddi_units=ddi,
                     M=model.M_,
-                    rhat=model.rhat_,
-                    ess_bulk=model.ess_bulk_,
-                    ess_tail=model.ess_tail_,
+                    **_fit_info(model),
                     n_excluded_fit=model.n_excluded_fit_,
                     fallback=model.fallback_no_borrow_,
                 )
@@ -564,6 +583,13 @@ def application(args):
     change = (paired[2] - paired[1]).abs().groupby(level=keys).mean().rename("D")
     summary = raw.groupby(keys + ["ddi_sources"]).agg(
         splits=("split", "size"),
+        max_rhat=("rhat", "max"),
+        min_ess_bulk=("ess_bulk", "min"),
+        min_ess_tail=("ess_tail", "min"),
+        n_rhat_gt_1_01=("rhat", lambda x: (x > 1.01).sum()),
+        n_ess_bulk_lt_400=("ess_bulk", lambda x: (x < 400).sum()),
+        n_ess_tail_lt_400=("ess_tail", lambda x: (x < 400).sum()),
+        n_extended=("mcmc_extended", "sum"),
         reference=("reference", "first"),
         mae=("error", "mean"),
         width=("width", "mean"),
@@ -653,16 +679,12 @@ def _source_row(outcome, reference, label, source, index, model):
         "M_total": model.M_,
         "P_total": model.P_H_,
         "eta": model.eta_,
-        "rhat": model.rhat_,
-        "ess_bulk": model.ess_bulk_,
-        "ess_tail": model.ess_tail_,
+        **_fit_info(model),
         "n_excluded_fit": model.n_excluded_fit_,
         "fallback": model.fallback_no_borrow_,
         "backend": model.backend_used_,
-        "chains": model.chains,
         "chain_seeds": "|".join(str(seed) for seed in model.chain_seeds_),
-        "draws": model.draws,
-        "tune": model.tune,
+        "draws": model.draws_,
     }
 
 
@@ -684,7 +706,7 @@ def representative_application(out: Path, data_path: Path) -> Path:
         )
         model = RPSUIPEstimator(
             outcome,
-            chains=4,
+            chains=2,
             draws=1000,
             tune=1000,
             random_state=SEED,
@@ -777,7 +799,7 @@ def _audit_plan(primary, second):
     candidates = candidates[~candidates["idx"].astype(int).isin(selected_ids)]
     candidates = candidates[candidates.prob_sup.between(0.92, 0.98, inclusive="both")]
     # Sample both sides of the decision cutoff for each endpoint. Selecting
-    # only the nearest eight would concentrate on exact 570/600 ties.
+    # only the nearest eight would concentrate on exact ties.
     picks = []
     for outcome in ("continuous", "binary"):
         pool = candidates[candidates.outcome == outcome]
@@ -811,6 +833,10 @@ def _audit_one(spec, draws, tune):
     rng = np.random.default_rng(np.random.SeedSequence([BASE_SEED, idx]))
     data = build_scenario_ctrl(scenario, outcome, theta, *sizes, rng)
     cur = data["current"]
+    # Even an extended production fit must have fewer draws than its audit.
+    while 4 * draws <= spec.get("retained_draws", 0):
+        draws *= 2
+        tune *= 2
     seed = method_seed(BASE_SEED, idx, "rps_uip_audit")
     model = ESTIMATORS["rps_uip"](
         outcome,
@@ -825,6 +851,7 @@ def _audit_one(spec, draws, tune):
     production_decision = int(spec["decision"])
     return {
         "record_type": "audit_fit",
+        "method": "rps_uip",
         "selection": spec["selection"],
         "outcome": outcome,
         "scenario": scenario,
@@ -833,13 +860,8 @@ def _audit_one(spec, draws, tune):
         "idx": idx,
         "audit_seed": seed,
         "chain_seeds": "|".join(map(str, model.chain_seeds_)),
-        "chains": 4,
-        "tune": tune,
-        "draws_per_chain": draws,
-        "retained_draws": 4 * draws,
-        "rhat": model.rhat_,
-        "ess_bulk": model.ess_bulk_,
-        "ess_tail": model.ess_tail_,
+        **_fit_info(model),
+        **_diagnostic_stats(model.rhat_, model.ess_bulk_, model.ess_tail_),
         "production_theta_mean": production_mean,
         "audit_theta_mean": model.theta_mean_,
         "theta_mean_difference": model.theta_mean_ - production_mean,
@@ -861,25 +883,28 @@ def audit(out):
     primary = _read_raw(out / "psuipc_primary_raw.csv")
     second = _read_raw(out / "psuipc_second_cell_raw.csv")
     plan = _audit_plan(primary, second)
-    draws = _env_int("PSUIPC_AUDIT_DRAWS", 1000)
-    tune = _env_int("PSUIPC_AUDIT_TUNE", 1000)
+    draws = 1500
+    tune = 1500
     rows = [_audit_one(spec, draws, tune) for spec in plan]
 
     # Keep all-scenario production exclusions and fallbacks in the same tidy file.
-    production = primary[primary.method == "rps_uip"]
-    for (outcome, scenario), group in production.groupby(["outcome", "scenario"]):
-        rows.append(
-            {
+    for study, frame in (("primary", primary), ("second_cell", second)):
+        for (outcome, scenario, method), group in frame.groupby(
+            ["outcome", "scenario", "method"]
+        ):
+            rows.append({
                 "record_type": "production_diagnostics",
+                "study": study,
+                "method": method,
                 "outcome": outcome,
                 "scenario": scenario,
                 "n_production_fits": len(group),
+                **_summary(group),
                 "n_excluded_fit": int(group.n_excluded_fit.sum()),
                 "fallback_no_borrow": int(
                     group.fallback_no_borrow.fillna(False).astype(bool).sum()
                 ),
-            }
-        )
+            })
     result = pd.DataFrame(rows)
     path = out / "psuipc_mcmc_audit.csv"
     result.to_csv(path, index=False)
@@ -926,18 +951,12 @@ def _calibration_one(outcome, regime, rep, draws, tune):
                 "method": method,
                 "method_seed": seed,
                 "chain_seeds": "|".join(map(str, model.chain_seeds_)),
-                "chains": 2,
-                "tune": tune,
-                "draws_per_chain": draws,
-                "retained_draws": 2 * draws,
+                **_fit_info(model),
                 "prob_sup": model.prob_superiority_,
                 "theta_mean": model.theta_mean_,
                 "ci_lo": model.ci_[0],
                 "ci_hi": model.ci_[1],
                 "M_mean": model.M_,
-                "rhat": model.rhat_,
-                "ess_bulk": model.ess_bulk_,
-                "ess_tail": model.ess_tail_,
                 "n_excluded_fit": model.n_excluded_fit_,
                 "fallback_no_borrow": int(model.fallback_no_borrow_),
                 "current_fit_failed": int(model.current_fit_failed_),
@@ -965,8 +984,8 @@ def calibrated(out, jobs):
     out.mkdir(parents=True, exist_ok=True)
     primary = _read_raw(out / "psuipc_primary_raw.csv")
     reps = _env_int("PSUIPC_CALIBRATION_REPS", 1000)
-    draws = _env_int("PSUIPC_CALIBRATION_DRAWS", 300)
-    tune = _env_int("PSUIPC_CALIBRATION_TUNE", 300)
+    draws = 1000
+    tune = 1000
     tasks = [
         (outcome, regime, rep)
         for outcome in ("continuous", "binary")
@@ -1002,7 +1021,13 @@ def calibrated(out, jobs):
                 "agreement_I": separate["I"],
                 "worst_case": max(separate.values()),
             }
+            stats = _summary(cell)
             for rule, cutoff in cutoffs.items():
+                # Use a fit that supplied this order statistic, even after extension.
+                source = cell[cell.prob_sup == cutoff]
+                if rule == "agreement_I":
+                    source = source[source.calibration_regime == "I"]
+                denom = int(source.retained_draws.iloc[0])
                 calibration_rates = {
                     regime: float(np.mean(prob > cutoff))
                     for regime, prob in values.items()
@@ -1019,6 +1044,9 @@ def calibrated(out, jobs):
                             "method": method,
                             "calibration_rule": rule,
                             "c_alpha": cutoff,
+                            "cutoff_retained_draws": denom,
+                            **stats,
+                            **{f"test_{k}": v for k, v in _summary(group).items()},
                             "calibration_R_per_regime": reps,
                             "calibration_I_rejection": calibration_rates["I"],
                             "calibration_drift_rejection": calibration_rates[
@@ -1054,14 +1082,21 @@ def main():
     ]
     for mode in modes + ["all", "quick", "pilot", "ablation"]:
         parser.add_argument("--" + mode.replace("_", "-"), action="store_true")
+    parser.add_argument("--calibration", dest="calibrated_oc", action="store_true")
+    parser.add_argument("--application-rep", action="store_true")
     parser.add_argument("--out-dir", type=Path, default=RESULTS)
-    parser.add_argument("--data-path", type=Path, default=ROOT / "data" / "ACTG175.txt")
+    data_path = ROOT / "data" / "ACTG175.txt"
+    if not data_path.exists() and (ROOT.parent / data_path.name).is_file():
+        data_path = ROOT.parent / data_path.name
+    parser.add_argument("--data-path", type=Path, default=data_path)
     parser.add_argument("--reuse-existing", action="store_true",
                         help="Reuse application raw and summary CSVs when both exist")
     parser.add_argument("--reps", type=int, default=1000)
-    parser.add_argument("--n-jobs", type=int, default=16)
+    parser.add_argument("--n-jobs", "--jobs", type=int, default=20)
     args = parser.parse_args()
     selected = [m for m in modes if args.all or getattr(args, m)]
+    if args.application_rep and "application" not in selected:
+        selected.append("application_rep")
     if args.ablation:
         selected.append("ablation")
     if args.pilot and args.quick:
@@ -1080,6 +1115,8 @@ def main():
                 for k in ("raw", "summary")
             ):
                 application(args)
+            representative_application(args.out_dir, args.data_path)
+        elif mode == "application_rep":
             representative_application(args.out_dir, args.data_path)
         elif mode == "mcmc_audit":
             audit(args.out_dir)
