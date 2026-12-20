@@ -23,7 +23,6 @@ from matplotlib.markers import MarkerStyle
 from matplotlib.transforms import Bbox
 from matplotlib.patches import FancyArrowPatch, Patch
 from matplotlib.text import Text
-from matplotlib.ticker import MaxNLocator
 import numpy as np
 import pandas as pd
 from PIL import Image
@@ -49,14 +48,15 @@ class MethodStyle:
 
 STYLES = MappingProxyType(
     {
-        "no_borrowing": MethodStyle("No borrowing", "#595959", ":", "o", ".."),
-        "pooling": MethodStyle("Pooling", "#CC79A7", "-.", "v", "//"),
-        "standard_uip": MethodStyle("Full-borrow UIP", "#32689B", "--", "s", r"\\"),
-        "ps_power_prior": MethodStyle("Fixed-budget PS-PP", "#B07A13", "-.", "^", "xx"),
-        "no_ps": MethodStyle("No-PS UIP", "#8C564B", ":", "P", "oo"),
-        "ps_sam": MethodStyle("Matched adaptive mixture", "#AD5034", ":", "X", "--"),
-        "ps_uip_psonly": MethodStyle(
-            "rPS-UIP (PS only)", "#7967A1", "--", "P", "++"
+        "no_borrowing": MethodStyle("NB", "#595959", ":", "o", ".."),
+        "pooling": MethodStyle("Pool", "#CC79A7", "-.", "v", "//"),
+        "standard_uip": MethodStyle("UIP", "#32689B", "--", "s", r"\\"),
+        "ps_power_prior": MethodStyle("PS-PP", "#B07A13", "-.", "^", "xx"),
+        "no_ps": MethodStyle("NoPS-UIP", "#8C564B", ":", "P", "oo"),
+        "ps_sam": MethodStyle("PS-AM", "#AD5034", ":", "X", "--"),
+        "rps_uip_ebal": MethodStyle("rPS-UIP-EB", "#408695", ":", "v", "oo"),
+        "rps_uip_nopart": MethodStyle(
+            "rPS-UIP-Flat", "#7967A1", "--", "P", "++"
         ),
         "rps_uip": MethodStyle("rPS-UIP", "#007B65", "-", "D", "", 2.2, 10),
     }
@@ -140,7 +140,7 @@ def _shared_legend(fig, methods: list[str], line: bool = True, *, target=False):
     return fig.legend(
         handles=handles,
         loc="lower center", bbox_to_anchor=(0.5, 0.012), ncol=3,
-        columnspacing=0.95, handletextpad=0.4,
+        fontsize=9 if line else 11, columnspacing=0.95, handletextpad=0.4,
         handlelength=2.35 if line else 0.8, borderaxespad=0,
     )
 
@@ -315,7 +315,7 @@ def _save_figure(fig, basename: str, docs: Path, previews: Path | None = None) -
             page = document[0]
             minimum = min(span["size"] for block in page.get_text("dict")["blocks"]
                           for line in block.get("lines", []) for span in line["spans"])
-            font_floor = 8.8 if basename == "fig_rpsuip_advantages" else 8.2
+            font_floor = 9.0
             if not math.isclose(page.rect.width, 6.5 * 72, abs_tol=0.01) or minimum < font_floor:
                 raise RuntimeError(f"{pdf.name}: width {page.rect.width} pt, minimum font {minimum} pt")
             print(f"{pdf.name}: 6.5 in wide, minimum font {minimum:.2f} pt")
@@ -412,7 +412,7 @@ def figure_sweep(sweep: pd.DataFrame, docs: Path, previews: Path | None = None) 
                 )
                 curves.append(curve)
             if row == 0:
-                ax.set_title(("Type I error", "Null RMSE", "Alternative rejection")[col], fontsize=9.5)
+                ax.set_title(("Type I error", "Null RMSE", "Alternative rejection")[col])
             ax.set_xticks([-0.8, -0.4, 0, 0.4, 0.8])
             if row == 1:
                 ax.set_xlabel(r"Control drift $\delta$")
@@ -480,7 +480,7 @@ def figure_rpsuip_advantages(primary: pd.DataFrame, calibrated: pd.DataFrame,
         bars(power, method, centers + (i - 1) * .29, values, .245,
              floor=np.where(baseline - values < .10, baseline, 0))
     power.set(title="(a) Calibrated agreement power", ylabel="Alternative rejection",
-              xlim=(-.52, 1.52), ylim=(0, 1.02))
+              xlim=(-.52, 1.52), ylim=(0, max(1.02, agreement.max() * 1.15)))
     power.set_xticks(centers, [o.title() for o in OUTCOMES])
 
     conflicts = [("continuous", "S4"), ("binary", "S4"), ("binary", "S3")]
@@ -490,7 +490,7 @@ def figure_rpsuip_advantages(primary: pd.DataFrame, calibrated: pd.DataFrame,
         bars(error, method, np.arange(3) + (i - 1.5) * .22, values, .182,
              rotation=90, floor=.05)
     error.set(title="(b) Conflict Type I error", ylabel="Type I error",
-              xlim=(-.49, 2.49), ylim=(0, .66))
+              xlim=(-.49, 2.49), ylim=(0, max(.66, max(b.get_height() for b in error.patches)*1.4)))
     error.set_xticks(range(3), ["Cont. S4", "Bin. S4", "Bin. S3"])
 
     for ax, letter, outcome in zip(axes[1], "cd", OUTCOMES):
@@ -504,7 +504,7 @@ def figure_rpsuip_advantages(primary: pd.DataFrame, calibrated: pd.DataFrame,
 
     methods = [Patch(label=STYLES[m].label, **fill(m)) for m in SWEEP_METHODS]
     lines = [Line2D([], [], label=label, **reference) for label in
-             ("No borrowing (a)", "Target 0.05 (b)", "Full-borrow UIP cap 300 (c-d)")]
+             ("NB (a)", "Target 0.05 (b)", "External pool 300 (c-d)")]
     for handles, y in [(methods, .061), (lines, .014)]:
         fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(.5, y),
                    ncol=len(handles), fontsize=9, columnspacing=1.25,
@@ -543,7 +543,7 @@ def figure_application(summary: pd.DataFrame, raw: pd.DataFrame, docs: Path, pre
     hatches = ["", "//"]
     x = np.arange(len(APP_METHODS))
     width = 0.43
-    labels = ["Full-borrow\nUIP", "PS-PP", "Adaptive\nmixture", "rPS-UIP"]
+    labels = [METHODS[key] for key in APP_METHODS]
     for panel, outcome in enumerate(OUTCOMES):
         ax = axes[0, panel]
         values_all = []
@@ -560,7 +560,7 @@ def figure_application(summary: pd.DataFrame, raw: pd.DataFrame, docs: Path, pre
         # Keep the key above the tallest bar even when the baseline crosses bars.
         ax.plot([0.30, 0.39], [0.91, 0.91], transform=ax.transAxes,
                 color="#252525", linestyle="--", linewidth=1)
-        ax.text(0.41, 0.91, f"No borrowing: {reference:.3f}", transform=ax.transAxes,
+        ax.text(0.41, 0.91, f"NB: {reference:.3f}", transform=ax.transAxes,
                 ha="left", va="center", fontsize=9.0,
                 bbox=dict(facecolor="white", edgecolor="none", pad=0.5))
         ax.set_title(("(a) Continuous CD4 MAE", "(b) Binary (CD4 > 350) MAE")[panel])
@@ -578,7 +578,7 @@ def figure_application(summary: pd.DataFrame, raw: pd.DataFrame, docs: Path, pre
         ax.bar_label(bars, fmt="%.3f", padding=3, fontsize=9.0, rotation=90,
                      bbox=dict(facecolor="white", edgecolor="none", pad=0.2))
     ax.margins(y=0.34)
-    ax.set_title("(c) Paired estimate shift D")
+    ax.set_title("(c) Paired estimate shift")
     ax.set_ylabel("Mean absolute shift")
     ax.set_xticks(x, labels)
     ax = axes[1, 1]
@@ -620,17 +620,7 @@ def figure_application(summary: pd.DataFrame, raw: pd.DataFrame, docs: Path, pre
 # Manuscript tables
 SENS_SCENARIOS = ("I", "R2", "S1", "S3")
 
-METHODS = {
-    "no_borrowing": "No borrowing",
-    "pooling": "Pooling",
-    "standard_uip": "Full-borrow UIP",
-    "ps_power_prior": "Fixed-budget PS-PP",
-    "no_ps": "No-PS UIP",
-    "ps_sam": "Matched adaptive mixture",
-    "ps_uip_c": "rPS-UIP (Gaussian)",
-    "ps_uip_psonly": r"rPS-UIP ($\rho_k$ only)",
-    "rps_uip": "rPS-UIP",
-}
+METHODS = {key: style.label for key, style in STYLES.items()}
 PRIMARY = (
     "no_borrowing",
     "standard_uip",
@@ -639,17 +629,16 @@ PRIMARY = (
     "rps_uip",
 )
 CALIBRATED = ("no_borrowing", "ps_power_prior", "ps_sam", "rps_uip")
-SECOND_CELL = (*CALIBRATED[:-1], "ps_uip_c", "rps_uip")
-COMPONENT = ("pooling", "no_ps", "ps_uip_c", "ps_uip_psonly", "rps_uip")
+SECOND_CELL = PRIMARY
+COMPONENT = ("pooling", "no_ps", "rps_uip_ebal", "rps_uip_nopart", "rps_uip")
 SETTINGS = (
-    ("no_borrowing", "No borrowing"),
-    ("c0.5", r"$c=0.5$"),
-    ("default", r"Default ($c=1$)"),
-    ("c2.0", r"$c=2$"),
-    ("invT", r"Reciprocal, $1/\max(1,T)$"),
+    ("no_borrowing", "NB"),
+    ("lam0.5", r"$\lambda=0.5$"),
+    ("default", r"Default ($\lambda=1$)"),
+    ("lam2.0", r"$\lambda=2$"),
+    ("neutral", r"Neutral ($w=0.5$)"),
+    ("hist_uip", r"Historical $U$"),
     ("model", "Model variance"),
-    ("odds", "Odds transport"),
-    ("uncapped", "No precision cap"),
 )
 
 TABLE_NAMES = (
@@ -792,13 +781,16 @@ def _primary_table(frame: pd.DataFrame, outcome: str) -> str:
         ),
         r"\midrule",
     ]
+    metrics = {method: [] for method in PRIMARY}
     for scenario in SCENARIOS:
         used = False
         for method in PRIMARY:
             pair = _pairs(frame, outcome, scenario, method)
             if pair is None:
-                continue
+                raise ValueError(f"Missing pair for {outcome}/{scenario}/{method}")
             null, alt = pair
+            metrics[method].append((null["decision"], alt["decision"], null["coverage"],
+                                    abs(null["bias"]), null["rmse"]))
             body.append(
                 _row(
                     (
@@ -816,6 +808,14 @@ def _primary_table(frame: pd.DataFrame, outcome: str) -> str:
             used = True
         if used and scenario != SCENARIOS[-1]:
             body.append(r"\addlinespace")
+    body.append(r"\midrule")
+    for i, method in enumerate(PRIMARY):
+        type_i, rejection, coverage, bias, rmse = zip(*metrics[method])
+        body.append(_row((
+            "Worst-case" if i == 0 else "", METHODS[method],
+            _num(max(type_i)), _num(min(rejection)), _num(min(coverage)),
+            _num(max(bias)), _num(max(rmse)), "---",
+        )))
     return _fragment("ll" + "r" * 6, body, "small")
 
 
@@ -878,7 +878,7 @@ def _cutoff(value: float, retained_draws=None) -> str:
             denom = int(denom)
             count = round(value * denom)
             if abs(count / denom - value) < 1e-6:
-                return f"{count}/{denom} ({value:.3f})"
+                return f"{count}/{denom} ({value:.4f})"
     raise ValueError(f"Cutoff {value} is off the retained-draw grid {grids}")
 
 
@@ -939,6 +939,8 @@ def _mcmc_table(audit: pd.DataFrame, primary: pd.DataFrame) -> str:
     for outcome in OUTCOMES:
         for selection in ("prespecified", "boundary"):
             group = fits[(fits.outcome == outcome) & (fits.selection == selection)]
+            if group.empty:
+                continue
             label = f"{outcome.title()}, {selection}"
             body.append(_audit_row(label, group, diff))
     body.append(_audit_row("All audited fits", fits, diff))
@@ -959,7 +961,7 @@ def _mcmc_table(audit: pd.DataFrame, primary: pd.DataFrame) -> str:
         if set(group.scenario) != set(SCENARIOS):
             raise ValueError(f"Incomplete production diagnostics for {outcome}")
         body.append(_row((outcome.title(), f"{len(group):,}", f"{(group.rhat > 1.01).sum():,}",
-                          _num(group.rhat.max(), 6), _num(group.ess_bulk.min(), 6),
+                          _num(group.rhat.max(), 4), _num(group.ess_bulk.min(), 1),
                           int(group.n_excluded_fit.sum()), int(group.fallback_no_borrow.sum()))))
     return audit_block + r"\par\medskip" + _fragment("lrrrrrr", body, "small")
 
@@ -967,8 +969,8 @@ def _mcmc_table(audit: pd.DataFrame, primary: pd.DataFrame) -> str:
 def _audit_row(label, group, diff):
     if group.empty:
         raise ValueError(f"Missing audit fits for {label}")
-    return _row((label, len(group), _num(group.rhat.max(), 4), _num(group.ess_bulk.min(), 0),
-                 _num(group.ess_tail.min(), 0), _num(group[diff].abs().max(), 4),
+    return _row((label, len(group), _num(group.rhat.max(), 4), _num(group.ess_bulk.min(), 1),
+                 _num(group.ess_tail.min(), 1), _num(group[diff].abs().max(), 4),
                  f"{int(group.decision_agreement.sum())}/{len(group)}"))
 
 
@@ -978,12 +980,16 @@ def _actg_table(summary: pd.DataFrame, representative: pd.DataFrame | None, raw:
         return f"{med} ({lo}, {hi})"
 
     endpoints = {"continuous": "Continuous (SD)", "binary": "Binary (log-odds)"}
-    data = summary.set_index(["outcome", "method", "ddi_sources"], verify_integrity=True)
+    keys = ["outcome", "method", "ddi_sources"]
+    data = summary.set_index(keys, verify_integrity=True)
+    counts = raw.groupby(keys)["split"].nunique().reindex(data.index)
+    if not data.splits.eq(counts).all() or data.splits.nunique() != 1:
+        raise ValueError("ACTG split counts disagree across raw and summary data")
     body = [
-        _heading(7, "Thirty-partition summary"),
+        _heading(7, f"Summary across {int(summary.splits.iloc[0])} partitions"),
         _row(("", r"\multicolumn{2}{c}{MAE}", "", r"\multicolumn{3}{c}{Median (IQR)}")),
         r"\cmidrule(lr){2-3}\cmidrule(lr){5-7}",
-        _row(("Method", "1-ddI", "2-ddI", r"Paired $D$", "1-ddI units", "2-ddI units", r"1-ddI total $M$")),
+        _row(("Method", "1-ddI", "2-ddI", r"Paired $\Delta_{\mathrm{pool}}$", "1-ddI units", "2-ddI units", r"1-ddI total $M$")),
         r"\midrule",
     ]
     for outcome, title in endpoints.items():
@@ -991,7 +997,7 @@ def _actg_table(summary: pd.DataFrame, representative: pd.DataFrame | None, raw:
         body.append(_heading(7, f"{title}, median ZDV units for rPS-UIP in 1-ddI pools: {medians[1]:.1f}"))
         for method in (*PRIMARY[:-1], "no_ps", "rps_uip"):
             one, two = (data.loc[(outcome, method, k)] for k in (1, 2))
-            if one.splits != 30 or two.splits != 30 or not np.isclose(one.D, two.D):
+            if not np.isclose(one.D, two.D):
                 raise ValueError(f"Inconsistent paired ACTG175 summary for {outcome}/{method}")
             body.append(_row((METHODS[method], _num(one.mae), _num(two.mae), _num(one.D),
                               interval(one, "ddi"), interval(two, "ddi"), interval(one, "M"))))
@@ -1002,21 +1008,21 @@ def _actg_table(summary: pd.DataFrame, representative: pd.DataFrame | None, raw:
         return _pending("psuipc_application_rep.csv")
     rep = representative[(representative.method == "rps_uip") & (representative.ddi_sources == 1)]
     sources = rep.set_index(["outcome", "source"], verify_integrity=True)
-    columns = ("m_k", "r_k", "rho_star", "units", "precision", "unit_share", "precision_share")
+    columns = ("m_k", "inc_prob", "units")
     body = [
-        _heading(8, "Illustrative partition per-source diagnostics for rPS-UIP"),
-        _row(("Source", "$m_k$", "$r_k$", r"$\rho_k^\star$", "$M_k$", "$P_k$", "$w_k$", r"$\lambda_k$")),
+        _heading(4, "Representative rPS-UIP partition"),
+        _row(("Source", "$m_k$", r"$\Pr(k \in S \mid D,H,X)$", r"$\bar M_k$")),
         r"\midrule",
     ]
     for outcome, title in endpoints.items():
-        body.append(_heading(8, title))
+        body.append(_heading(4, title))
         for source in ("ZDV-mono A", "ZDV-mono B", "ddI-mono"):
             row = sources.loc[(outcome, source)]
             values = [_num(row[c], 4 if 0 < row[c] < 0.001 else 3) for c in columns]
             body.append(_row((source, *values)))
         if outcome == "continuous":
             body.append(r"\addlinespace")
-    return summary_block + r"\par\medskip" + _fragment("lrrrrrrr", body, "small")
+    return summary_block + r"\par\medskip" + _fragment("lrrr", body, "small")
 
 
 def verify_elsarticle(paths: Sequence[Path]) -> None:

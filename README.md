@@ -1,123 +1,56 @@
-# rPS-UIP: Robust Propensity-Score-Calibrated Unit Information Prior
+# Partition-averaged Bayesian rPS-UIP
 
-## 1. Repository Overview
+rPS-UIP estimates a treatment effect in a randomized trial with external controls. The effect is a mean difference for continuous outcomes and a log odds ratio for binary outcomes.
 
-This repository provides the reference Python and C11 implementation for **rPS-UIP** (*A robust propensity-score-calibrated unit information prior for borrowing from multiple external control sources in randomized clinical trials*), a three-stage empirical Bayes framework for augmenting the control arm of a randomized controlled trial with patient-level external controls.
+## Two parts
 
-1. **Stage 1 (Moment-calibrated covariate transport and sandwich summary):** Study-membership propensity-score screening defines common covariate support, ridge-stabilized entropy balancing aligns first and marginal second covariate moments within numerical tolerance (falling back sequentially to first-moment balance and winsorized membership-odds weights when needed), and fixed-weight HC3 (continuous) or weakly $L_2$-penalized logistic (binary) sandwich estimation quantifies transported intercept uncertainty.
-2. **Stage 2 (Conflict-screened two-resolution discounting):** Control-only summaries are compared at the concurrent-control covariate mean via source-specific ($T_k \to \rho_k$) and conflict-screened pooled ($T_g \to \rho_g$) discrepancies using a fixed-weight plug-in working pooled variance, assigning $\rho_k^\star = \min(\rho_k, \rho_g)$.
-3. **Stage 3 (Precision-capped and heavy-tailed unit prior):** Working borrowed precision is capped at a prespecified multiple $\gamma$ of concurrent-control precision ($P_H \le \gamma \hat s_0^{-2}$), and rPS-UIP places a Student-$t_3$ scale-mixture prior on the centered control intercept $\beta_0$. The concurrent treatment arm enters only in the final joint likelihood.
+1. **Transport.** For each historical source, a study-membership propensity score restricts observations to the current controls' support. Stable balancing weights (SBW) minimize weight dispersion while matching means and nonredundant marginal second moments. The estimator excludes sources that fail balance, support, effective sample size or regression checks. Each retained source contributes a control intercept estimate, its variance and a Kish effective size $m_k$.
+2. **Bayesian borrowing (M3).** The prior assigns equal mass to each possible cluster count and divides that mass equally among partitions with that count. The model updates these weights using the Gaussian marginal likelihood. Conditional on borrowing, it selects a block uniformly within each partition and averages over partitions. The prior probability of borrowing is $w=\sqrt{\lambda n_C}/(\sqrt{\lambda n_C}+\sqrt{M_{\max}})$, where $M_{\max}=\sum_k m_k$ and $\lambda=1$ by default. The empty subset has probability $1-w$. The reference normal has mean zero and SD 1 for continuous or 2 for binary outcomes. With no eligible sources the sampler uses the NB intercept prior.
 
-The repository uses a compact, code-only three-script layout:
+For continuous outcomes, collapsed Gibbs sampling uses a Schur complement to integrate out treatment and covariate coefficients before sampling the subset and intercept. A random-walk Metropolis step updates the log residual scale.
 
-```text
-PS-UIP/
-├── methods.py              # Self-contained scikit-learn-style estimators (rPS-UIP, PS-UIP, benchmarks) + C11/Numba Gibbs backend
-├── run_studies.py          # Unified CLI for simulations, sweeps, sensitivity, MCMC audit, size calibration, and ACTG175
-├── build_paper_assets.py   # Generates publication-grade LaTeX tables and vector PDF/PNG figures from saved CSVs
-├── csrc/
-│   ├── sampler.c           # C11 blocked Gibbs, Polya-Gamma, and Student-t scale-mixture sampler
-│   └── build.sh            # Shared-library build script (-O3 -Wall)
-├── requirements.txt        # Python package dependencies
-├── LICENSE                 # MIT License
-└── README.md
-```
+For binary outcomes, independent Metropolis-Hastings (IMH) uses a mixture of Laplace-based Student-$t$ proposals. The acceptance ratio uses the exact logistic posterior summed over subsets and the full proposal density. Posterior subset probabilities give the expected units borrowed from each source. Exact partition enumeration is intended for small numbers of sources.
 
-Manuscript source files, compiled binaries, and generated simulation outputs (`results/`, `data/`, `paper_assets/`) are excluded from version control and generated locally when running the commands below.
+## Estimators
 
-## 2. Quick Start: Calling rPS-UIP in a New Study
-
-`methods.py` is self-contained and implements scikit-learn-compatible estimators (`BaseEstimator` with `.fit()`), led by `RPSUIPEstimator` (with the Gaussian special case available via `PSUIPEstimator`):
+| Label | Registry key | Method |
+|---|---|---|
+| NB | no_borrowing | Current trial alone |
+| Pool | pooling | Pool all controls |
+| UIP | standard_uip | Full borrowing from raw summaries |
+| PS-PP | ps_power_prior | Fixed-budget power prior |
+| PS-AM | ps_sam | Matched adaptive mixture |
+| NoPS-UIP | no_ps | Raw summaries with partition averaging |
+| rPS-UIP-EB | rps_uip_ebal | Strict entropy balance with partition averaging |
+| rPS-UIP-Flat | rps_uip_nopart | SBW with an all-or-none link |
+| rPS-UIP | rps_uip | SBW with partition averaging |
 
 ```python
-import numpy as np
 from methods import RPSUIPEstimator
 
-rng = np.random.default_rng(42)
-
-# Current two-arm trial: n_T = 100 treated, n_C = 100 controls, p = 6 covariates
-X_cur = rng.normal(size=(200, 6))
-Z_cur = np.r_[np.ones(100), np.zeros(100)]
-beta = np.array([0.5, 0.4, 0.3, 0.2, 0.2, 0.1])
-Y_cur = 0.4 * Z_cur + X_cur @ beta + rng.normal(size=200)
-
-# External control sources (one compatible, one negatively drifted)
-historical_sources = [
-    {"X": rng.normal(loc=0.2, size=(120, 6)), "Y": None},
-    {"X": rng.normal(loc=0.5, size=(120, 6)), "Y": None},
-]
-historical_sources[0]["Y"] = historical_sources[0]["X"] @ beta + rng.normal(size=120)
-historical_sources[1]["Y"] = -0.6 + historical_sources[1]["X"] @ beta + rng.normal(size=120)
-
-est = RPSUIPEstimator(outcome="continuous", rho_c=1.0, cap_ratio=1.5, prior_df=3.0,
-                      draws=600, tune=300, chains=2, random_state=7)
-est.fit(X_cur, Z_cur, Y_cur, historical_sources=historical_sources)
-
-print(f"Posterior mean theta: {est.theta_mean_:.3f}, 95% CrI: {est.ci_}")
-print(f"Pr(theta > 0 | data): {est.prob_superiority_:.3f}, M: {est.M_:.1f}, R-hat: {est.rhat_:.4f}")
+# X is an n by p matrix, Z is 0 for controls and 1 for treatment.
+model = RPSUIPEstimator(outcome="continuous", lam=1.0, random_state=7)
+model.fit(X, Z, Y, [(X1, Y1), (X2, Y2)])
+print(model.theta_mean_, model.ci_, model.M_k_, model.prob_any_borrow_)
 ```
 
-For standalone calls to `RPSUIPEstimator` and `PSUIPEstimator`, `backend="auto"` uses the compiled C11 shared library when present in `csrc/` (or pointed to by `PSUIP_CSAMPLER_LIB`) and falls back automatically to the Numba/Python blocked Gibbs sampler otherwise.
+The estimator uses C11 when available for up to six covariates and falls back to Numba in automatic mode. Production studies require C11. Production fits start with two chains, each with 1,000 warm-up and 1,000 retained draws. The sampler doubles both lengths with deterministic new seeds if rank R-hat exceeds 1.01 or bulk or tail ESS falls below 400. The four-chain audit starts at 2,000 warm-up and 4,000 retained draws per chain.
 
-## 3. Reproducing All Simulations, Applications, and Figures Locally
+## Reproduction
 
-### Prerequisites
+Run these PowerShell commands from the repository root. Adjust the interpreter path for your installation. On Unix, build the shared library with `sh csrc/build.sh`. Table checks require pdfLaTeX and elsarticle.
 
-1. **Python 3.10+** with packages listed in `requirements.txt`:
-
-```bash
-pip install -r requirements.txt
+```powershell
+$py = 'C:\Users\bobzh\anaconda3\python.exe'
+& $py -m pip install -r requirements.txt
+gcc -O3 -std=c11 -Wall -Wextra -shared csrc/sampler.c -o csrc/_csampler.dll -lm
+& $py -B methods.py --verify
+& $py -B run_studies.py --all --quick --reps 20 --jobs 1 --out-dir runs/smoke
+& $py -B build_paper_assets.py --results-dir runs/smoke --out-dir runs/smoke/assets
 ```
 
-2. **C11 compiler (`gcc` or `clang`)** to build the shared sampler library, which is **required** for `methods.py --verify` (C11-versus-Numba parity checks) and `run_studies.py`:
+Run `& $py -B run_studies.py --separation-audit --quick --reps 20 --out-dir runs/smoke` to check accepted binary R1, R2 and S2 sources for complete separation. The audit uses the requested replicate count even in quick mode. It reuses primary seeds and compares decisions before and after excluding separated sources. It writes `psuipc_separation_audit.csv` and `psuipc_separation_affected.csv`. Production runs use C. Quick audits use Python if C is unavailable. `--all` includes this audit.
 
-```bash
-bash csrc/build.sh
-```
+Outside the separation audit, the smoke run uses one replicate per scenario and effect, two calibration replicates per regime and two ACTG175 splits. It audits the available boundary cases. Use `--data-path` to supply ACTG175.txt locally. Otherwise the driver looks for a local copy and downloads missing data from the CRAN speff2trial mirror.
 
-3. **ACTG175 dataset (`data/ACTG175.txt`):** Obtain the publicly available de-identified `ACTG175` table from the CRAN R package `speff2trial` (version `>= 1.0.5`, `write.table(speff2trial::ACTG175, "data/ACTG175.txt", row.names = FALSE)`) before running the `--application` or `--all` study modes.
-
-### Verification and Full Reproduction
-
-Verify algebraic invariants, estimator APIs, multi-chain diagnostics, binary numerical guards, and C11-versus-Numba parity:
-
-```bash
-python methods.py --verify
-```
-
-Run a lightweight primary-study smoke check (reduced Monte Carlo replicates, primary simulation grid only):
-
-```bash
-python run_studies.py --quick --out-dir results
-```
-
-Reproduce the full $R = 1000$ simulation grids, drift sweep, sensitivity study, four-chain MCMC convergence audit, independent-null size calibration, and continuous/binary ACTG175 illustrations:
-
-```bash
-export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
-python run_studies.py --all --out-dir results --data-path data/ACTG175.txt
-```
-
-Generate all publication-grade LaTeX tables and vector PDF/300-DPI PNG figures locally from the saved CSV outputs:
-
-```bash
-python build_paper_assets.py --outputs-dir results --app-dir results --out-dir paper_assets
-```
-
-## 4. Contact, Citation, and License
-
-**Authors:** Hengtao Zhang, Yuanke Qu, and Xiaoya Xu (`xuxiaoya@szpu.edu.cn`).
-
-If you use this software in your research, please cite:
-
-```bibtex
-@article{zhang2026rpsuip,
-  author  = {Zhang, Hengtao and Qu, Yuanke and Xu, Xiaoya},
-  title   = {A robust propensity-score-calibrated unit information prior for borrowing from multiple external control sources in randomized clinical trials},
-  journal = {Contemporary Clinical Trials},
-  year    = {2026},
-  note    = {Submitted manuscript}
-}
-```
-
-This project is released under the [MIT License](LICENSE).
+For production, run `run_studies.py --all --reps 1000` and then `build_paper_assets.py` with the same interpreter. The driver writes CSVs to `results/`. In raw study files, `u0`, `u1` and `u2` give expected units in source order. The S4 outlier is `u2`. The builder writes four figures, grayscale previews and eight LaTeX tables to `paper_assets/`.

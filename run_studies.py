@@ -1,4 +1,4 @@
-"""Reproduce the PS-UIP simulation grids and ACTG175 analysis."""
+"""Reproduce the rPS-UIP simulation grids and ACTG175 analysis."""
 
 import argparse
 import hashlib
@@ -19,7 +19,8 @@ for name in (
 import numpy as np
 import pandas as pd
 from joblib import Parallel, delayed
-from methods import ESTIMATORS, RPSUIPEstimator
+from scipy.optimize import linprog
+from methods import ESTIMATORS, RPSUIPEstimator, _source
 
 P_COVARIATES = 6
 AR1_RHO = 0.3
@@ -44,94 +45,40 @@ def _sigmoid(x: np.ndarray) -> np.ndarray:
     return 1.0 / (1.0 + np.exp(-np.clip(x, -50.0, 50.0)))
 
 
-# Control-borrowing scenarios, grouped into three regimes of agreement between the
-# historical and the current controls:
-#   IDEAL      (I)      : exchangeable sources, borrowing should help and cost nothing;
-#   REALISTIC  (R1, R2) : moderate heterogeneity, the everyday external-control case
-#                         where naive borrowing already starts to mislead but selective
-#                         borrowing still extracts information;
-#   STRESS     (S1..S3) : large conflict, where borrowing should collapse to no borrow.
-# mu = covariate-shift mean, u = control-outcome drift (continuous additive / binary
-# log-odds), nl = omitted outcome nonlinearity nl*(X1^2-1) (a functional-form
-# misspecification the linear analysis model cannot represent), split = fraction of the
-# historical pool in each source.
-_EQUAL = [1 / 3, 1 / 3, 1 / 3]
+# Covariate shifts, endpoint-specific intercept drift and omitted curvature.
+_EQUAL = [1 / 3] * 3
+_ZERO = {"continuous": [0.0] * 3, "binary": [0.0] * 3}
+_CURVATURE = {"continuous": [0.35] * 3, "binary": [0.50] * 3}
 SCENARIOS_CTRL = {
-    # ---- Ideal ----
-    "I": {
-        "mu": [0.0, 0.0, 0.0],
-        "u": {"continuous": [0.0, 0.0, 0.0], "binary": [0.0, 0.0, 0.0]},
-        "split": _EQUAL,
-        "regime": "Ideal",
-        "desc": "Exchangeable controls.",
-    },
-    # ---- Realistic (moderate heterogeneity) ----
-    # R1: moderate covariate shift with a mild outcome misspecification. Covariate
-    # adjustment alone removes a pure linear shift, so the discriminating, realistic
-    # case is misspecification: a non-transporting fit averages the omitted curvature
-    # over the shifted region and is biased, while the PS fit transports to the current
-    # region and stays robust, so it keeps borrowing where the others must not.
-    "R1": {
-        "mu": [0.4, 0.7, 1.0],
-        "u": {"continuous": [0.0, 0.0, 0.0], "binary": [0.0, 0.0, 0.0]},
-        "nl": [0.3, 0.3, 0.3],
-        "split": _EQUAL,
-        "regime": "Realistic",
-        "desc": "Moderate covariate shift with outcome misspecification.",
-    },
-    # R2: heterogeneous covariate shift with misspecification. The sources differ from
-    # the current population to varying degrees, from mildly to strongly dissimilar,
-    # with the same omitted nonlinearity. The membership PS transports each by its own
-    # overlap, so borrowing is kept where it is safe and trimmed where it is not.
-    "R2": {
-        "mu": [0.3, 0.8, 1.3],
-        "u": {"continuous": [0.0, 0.0, 0.0], "binary": [0.0, 0.0, 0.0]},
-        "nl": [0.3, 0.3, 0.3],
-        "split": _EQUAL,
-        "regime": "Realistic",
-        "desc": "Heterogeneous covariate shift with misspecification.",
-    },
-    # ---- Stress (large conflict) ----
-    # S1: a large shared positive control drift, as when the standard of care has
-    # improved so the historical controls fare worse than the concurrent controls.
-    "S1": {
-        "mu": [0.0, 0.0, 0.0],
-        "u": {"continuous": [0.4, 0.6, 0.9], "binary": [0.5, 0.8, 1.1]},
-        "split": _EQUAL,
-        "regime": "Stress",
-        "desc": "Large positive outcome drift.",
-    },
-    # S2: an adversarial, strongly dissimilar and lower-risk source that is also the
-    # largest of the three, plus a misspecification.
-    "S2": {
-        "mu": [0.8, 1.2, 1.6],
-        "u": {"continuous": [-0.4, -0.6, -0.9], "binary": [-0.5, -0.8, -1.1]},
-        "nl": [0.3, 0.3, 0.3],
-        "split": [0.2, 0.2, 0.6],
-        "regime": "Stress",
-        "desc": "Adversarial dissimilar lower-risk sources.",
-    },
-    # S3: a large shared negative control drift, which biases the control mean down and
-    # the treatment effect up, the direction that inflates the type-I error.
-    "S3": {
-        "mu": [0.0, 0.0, 0.0],
-        "u": {"continuous": [-0.4, -0.6, -0.9], "binary": [-0.5, -0.8, -1.1]},
-        "split": _EQUAL,
-        "regime": "Stress",
-        "desc": "Large negative outcome drift (type-I stress).",
-    },
-}
-
-for name, continuous, binary in [
-    ("S4", [0, 0, -0.8], [0, 0, -1.0]),
-    ("S5", [-0.6, 0, 0.6], [-0.8, 0, 0.8]),
-]:
-    SCENARIOS_CTRL[name] = dict(
+    "I": dict(mu=[0.0] * 3, u=_ZERO, split=_EQUAL, regime="Ideal"),
+    "R1": dict(mu=[0.5, 0.8, 1.1], u=_ZERO, nl=_CURVATURE, split=_EQUAL, regime="Realistic"),
+    "R2": dict(mu=[0.3, 0.9, 1.5], u=_ZERO, nl=_CURVATURE, split=_EQUAL, regime="Realistic"),
+    "S1": dict(
         mu=[0.0] * 3,
-        u=dict(continuous=continuous, binary=binary),
-        split=_EQUAL,
-        regime="Stress",
-    )
+        u={"continuous": [0.30, 0.45, 0.65], "binary": [0.50, 0.80, 1.10]},
+        split=_EQUAL, regime="Stress",
+    ),
+    "S2": dict(
+        mu=[0.8, 1.2, 1.6],
+        u={"continuous": [-0.40, -0.60, -0.90], "binary": [-0.50, -0.80, -1.10]},
+        nl=_CURVATURE, split=[0.2, 0.2, 0.6], regime="Stress",
+    ),
+    "S3": dict(
+        mu=[0.0] * 3,
+        u={"continuous": [-0.25, -0.35, -0.45], "binary": [-0.50, -0.80, -1.10]},
+        split=_EQUAL, regime="Stress",
+    ),
+    "S4": dict(
+        mu=[0.0] * 3,
+        u={"continuous": [0.0, 0.0, -0.80], "binary": [0.0, 0.0, -1.20]},
+        split=_EQUAL, regime="Stress",
+    ),
+    "S5": dict(
+        mu=[0.0] * 3,
+        u={"continuous": [0.0, -0.50, -0.80], "binary": [0.0, -0.80, -1.20]},
+        split=_EQUAL, regime="Stress",
+    ),
+}
 ALL_SCEN_CTRL = list(SCENARIOS_CTRL)
 ROOT = Path(__file__).resolve().parent
 RESULTS = ROOT / "results"
@@ -180,15 +127,11 @@ def generate_current_rct(outcome, theta, nT, nC, rng) -> Dict:
 
 
 def generate_historical_control(outcome, n_k, mu_k, u_k, rng, nl_k=0.0) -> Dict:
-    """One CONTROL-only historical source with covariate shift mu_k, outcome
-    drift u_k, and an optional omitted nonlinearity nl_k. The nonlinear term
-    nl_k * (X1^2 - 1) is centered (E[X1^2] = 1) so it does not act as a pure
-    intercept shift; it is a functional-form misspecification that the linear
-    analysis model cannot represent."""
+    """Center both quadratic terms under the concurrent control distribution."""
     p = P_COVARIATES
     Sig = make_ar1_cov()
     X = rng.multivariate_normal(np.full(p, mu_k), Sig, size=n_k)
-    g = nl_k * (X[:, 0] ** 2 - 1.0) if nl_k else 0.0
+    g = nl_k * ((X[:, 0] ** 2 - 1.0) + (X[:, 1] ** 2 - 1.0)) if nl_k else 0.0
     if outcome == "continuous":
         b0, b = CONT_BETA0, np.asarray(CONT_BETA)
         Y = b0 + u_k + g + X @ b + rng.normal(0, CONT_SIGMA, n_k)
@@ -218,6 +161,8 @@ def build_scenario_ctrl(
     nC_pool = RH * nC
     sizes = _split_sizes(nC_pool, spec["split"])
     nl = nl_override if nl_override is not None else spec.get("nl", [0.0] * K_SOURCES)
+    if isinstance(nl, dict):
+        nl = nl[outcome]
     mu = mu_override if mu_override is not None else spec["mu"]
     u = u_override if u_override is not None else spec["u"][outcome]
     cur = generate_current_rct(outcome, theta, nT, nC, rng)
@@ -229,34 +174,44 @@ def build_scenario_ctrl(
     return {"current": cur, "historical_controls": sources}
 
 
-PILOT = [
+MAIN_METHODS = tuple(ESTIMATORS)
+SECOND_CELL_METHODS = (
     "no_borrowing",
     "standard_uip",
     "ps_power_prior",
-    "no_ps",
     "ps_sam",
-    "ps_uip_c",
     "rps_uip",
-]
+)
+SWEEP_METHODS = SECOND_CELL_METHODS[1:]
+PILOT = SECOND_CELL_METHODS
+PILOT_LABELS = dict(zip(PILOT, ("NB", "UIP", "PS-PP", "PS-AM", "rPS-UIP")))
 METHOD_SETS = {
-    "main": list(ESTIMATORS),
-    "ablation": list(ESTIMATORS),
+    "main": MAIN_METHODS,
+    "primary": MAIN_METHODS,
+    "ablation": MAIN_METHODS,
+    "second_cell": SECOND_CELL_METHODS,
+    "sweep": SWEEP_METHODS,
     "pilot": PILOT,
     "pilot60": PILOT,
 }
 THETA = {"continuous": [0.0, 0.4], "binary": [0.0, math.log(1.8)]}
 DELTAS = [-0.8, -0.6, -0.4, -0.2, 0.0, 0.2, 0.4, 0.6, 0.8]
-SETTINGS = [
-    ("c0.5", 0.5, "exp"),
-    ("default", 1.0, "exp"),
-    ("c2.0", 2.0, "exp"),
-    ("invT", 1.0, "invT"),
-]
+SENSITIVITY_SETTINGS = (
+    ("no_borrowing", "no_borrowing", {}),
+    ("lam0.5", "rps_uip", dict(lam=0.5)),
+    ("default", "rps_uip", dict(lam=1.0)),
+    ("lam2.0", "rps_uip", dict(lam=2.0)),
+    ("neutral", "rps_uip", dict(w_mode="neutral")),
+    ("hist_uip", "rps_uip", dict(u_mode="hist_uip")),
+    ("model", "rps_uip", dict(variance_mode="model")),
+)
 
 
 def _diagnostic_stats(rhat, bulk, tail):
     return dict(
-        max_rhat=np.max(rhat), min_ess_bulk=np.min(bulk), min_ess_tail=np.min(tail),
+        max_rhat=np.max(rhat),
+        min_ess_bulk=np.min(bulk),
+        min_ess_tail=np.min(tail),
         n_rhat_gt_1_01=int(np.sum(rhat > 1.01)),
         n_ess_bulk_lt_400=int(np.sum(bulk < 400)),
         n_ess_tail_lt_400=int(np.sum(tail < 400)),
@@ -273,13 +228,22 @@ def _fit_info(model):
         retained_draws=model.samples_.size, mcmc_extended=model.mcmc_extended_,
         rhat=model.rhat_, ess_bulk=model.ess_bulk_, ess_tail=model.ess_tail_,
     )
+    info.update(M_total=model.M_, P_total=model.P_H_)
+    if model.partition_mode:
+        info.update(w_prior=model.w_prior_, prob_any_borrow=model.prob_any_borrow_)
+    for k, d in enumerate(model.source_diagnostics_):
+        info[f"u{k}"] = d["units"]
+        info[f"unit_share{k}"] = model.unit_shares_[k]
+        if model.partition_mode:
+            info[f"inc_prob{k}"] = d["inclusion_prob"]
+            info[f"m{k}"] = d["m"]
     for component, diagnostics in model.component_diagnostics_.items():
         for key, value in zip(("rhat", "ess_bulk", "ess_tail"), diagnostics):
             info[f"{component}_{key}"] = value
     return info
 
 
-def replicate(mode, outcome, scenario, theta, idx, quick):
+def _study_data(mode, outcome, scenario, theta, idx):
     sweep = mode == "sweep"
     base = 20260629 if sweep else 20260627
     rng = np.random.default_rng(np.random.SeedSequence([base, idx]))
@@ -288,24 +252,15 @@ def replicate(mode, outcome, scenario, theta, idx, quick):
     data = build_scenario_ctrl(
         "I" if sweep else scenario, outcome, theta, *sizes, rng, **overrides
     )
+    return base, data
+
+
+def replicate(mode, outcome, scenario, theta, idx, quick):
+    base, data = _study_data(mode, outcome, scenario, theta, idx)
     cur = data["current"]
     options = [(m, m, {}) for m in METHOD_SETS.get(mode, METHOD_SETS["main"])]
-    if sweep:
-        options = [(m,m,{}) for m in ("standard_uip","ps_power_prior","ps_sam","rps_uip")]
-    if mode == "second_cell":
-        options = [v for v in options if v[0] in PILOT and v[0] != "no_ps"]
     if mode == "sensitivity":
-        options = [("no_borrowing","no_borrowing",{})] + [
-            (label, "rps_uip", dict(rho_c=c, decay=shape))
-            for label, c, shape in SETTINGS
-        ]
-        options.extend(
-            [
-                ("model", "rps_uip", dict(variance_mode="model")),
-                ("odds", "rps_uip", dict(transport="odds")),
-                ("uncapped", "rps_uip", dict(cap_ratio=None)),
-            ]
-        )
+        options = SENSITIVITY_SETTINGS
     rows = []
     cache = {}
     pilot = mode.startswith("pilot")
@@ -388,17 +343,24 @@ def aggregate(raw):
     return pd.DataFrame(out)
 
 
+def _cells(scenarios):
+    return [(o, s, t) for o in THETA for s in scenarios for t in THETA[o]]
+
+
+def _batch_size(n_tasks):
+    return 1 if n_tasks < 64 else 16
+
+
 def simulate(mode, args):
     scenarios = DELTAS if mode == "sweep" else ALL_SCEN_CTRL
     if mode == "second_cell":
         scenarios = scenarios[:-1]
     if mode == "sensitivity":
         scenarios = ["I","R2","S1","S2","S3","S4"]
-    if args.quick:
-        scenarios = scenarios[:1]
     reps = 1 if args.quick else (100 if mode.startswith("pilot") else args.reps)
-    cells = [(o, s, t) for o in THETA for s in scenarios for t in THETA[o]]
-    rows = Parallel(n_jobs=1 if args.quick else args.n_jobs, verbose=5)(
+    cells = _cells(scenarios)
+    rows = Parallel(n_jobs=1 if args.quick else args.n_jobs, verbose=5,
+                    batch_size=_batch_size(len(cells) * reps))(
         delayed(replicate)(mode, *cell, i * 1000000 + j, args.quick)
         for i, cell in enumerate(cells)
         for j in range(reps)
@@ -414,6 +376,78 @@ def simulate(mode, args):
         primary="summary", second_cell="summary_nc60rh5", ablation="summary_ablation"
     ).get(mode, mode)
     save(df, args.out_dir, name)
+
+
+def _completely_separated(x, y):
+    # Centering and scaling preserve feasibility with an unrestricted intercept.
+    D = np.column_stack((np.ones(len(y)), x))
+    result = linprog(
+        np.zeros(D.shape[1]), A_ub=-(2 * y - 1)[:, None] * D,
+        b_ub=-np.ones(len(y)), bounds=(None, None), method="highs",
+    )
+    if result.status not in (0, 2):
+        raise RuntimeError(result.message)
+    return result.success
+
+
+def _separation_one(scenario, theta, idx, quick):
+    base, data = _study_data("primary", "binary", scenario, theta, idx)
+    cur, hist = data["current"], data["historical_controls"]
+    controls = cur["X"][cur["Z"] == 0]
+    accepted = 0
+    separated = []
+    for k, source in enumerate(hist):
+        info = _source("binary", controls, source["X"], source["Y"],
+                       "sbw", "sandwich", audit=True)
+        if "reason" not in info:
+            accepted += 1
+            if _completely_separated(*info["positive_rows"]):
+                separated.append(k)
+    affected = None
+    changed = False
+    if separated:
+        seed = method_seed(base, idx, "rps_uip")
+
+        def probability(sources):
+            model = RPSUIPEstimator("binary", random_state=seed, draws=1000,
+                                    tune=1000, chains=2, backend="auto" if quick else "c")
+            model.fit(cur["X"], cur["Z"], cur["Y"], sources)
+            return model.prob_superiority_
+
+        before = probability(hist)
+        after = probability([h for k, h in enumerate(hist) if k not in separated])
+        changed = (before > 0.95) != (after > 0.95)
+        affected = (scenario, theta, idx, seed, "|".join(str(k + 1) for k in separated),
+                    before, after, int(changed))
+    return (scenario, accepted, len(separated), int(changed and theta == 0),
+            int(changed and theta != 0), affected)
+
+
+def separation_audit(args):
+    scenarios = ("R1", "R2", "S2")
+    # Enumerate the full grid before filtering to retain the primary seed indices.
+    n_tasks = len(scenarios) * len(THETA["binary"]) * args.reps
+    rows = Parallel(n_jobs=1 if args.quick else args.n_jobs, batch_size=_batch_size(n_tasks))(
+        delayed(_separation_one)(s, t, i * 1000000 + j, args.quick)
+        for i, (o, s, t) in enumerate(_cells(ALL_SCEN_CTRL))
+        if o == "binary" and s in scenarios
+        for j in range(args.reps)
+    )
+    summary = []
+    for scenario in (*scenarios, "Total"):
+        subset = [r for r in rows if scenario == "Total" or r[0] == scenario]
+        accepted, separated, null, alt = (sum(r[j] for r in subset) for j in range(1, 5))
+        summary.append(dict(
+            scenario=scenario, n_datasets=len(subset), accepted_sources=accepted,
+            separated_sources=separated,
+            pct_separated=100 * separated / accepted if accepted else np.nan,
+            null_decisions_changed=null, alt_decisions_changed=alt,
+        ))
+    save(pd.DataFrame(summary), args.out_dir, "separation_audit")
+    columns = ["scenario", "theta_true", "idx", "seed", "separated_sources",
+               "prob_before", "prob_after", "decision_changed"]
+    save(pd.DataFrame([r[-1] for r in rows if r[-1] is not None], columns=columns),
+         args.out_dir, "separation_affected")
 
 
 def save(df, folder, name):
@@ -573,7 +607,7 @@ def application(args):
         )
         reference = reference_effect(sample, oc)
         blocks = Parallel(n_jobs=args.n_jobs)(
-            delayed(application_split)(sample, oc, reference, sd, i) for i in range(30)
+            delayed(application_split)(sample, oc, reference, sd, i) for i in range(2 if args.quick else 30)
         )
         rows.extend(r for block in blocks for r in block)
     raw = pd.DataFrame(rows)
@@ -620,7 +654,7 @@ def pilot_table(folder):
                             n,
                             oc,
                             sc,
-                            method,
+                            PILOT_LABELS[method],
                             a.decision,
                             b.decision,
                             a.coverage,
@@ -643,9 +677,6 @@ OUTPUT_NAME = "psuipc_application_rep.csv"
 
 def _source_row(outcome, reference, label, source, index, model):
     diagnostic = model.source_diagnostics_[index]
-    rho_k = diagnostic.get("rho_k", np.nan)
-    rho_g = diagnostic.get("rho_g", model.rho_g_)
-    rho_star = diagnostic.get("rho", np.nan)
     units = diagnostic.get("units", 0.0)
     precision = diagnostic.get("precision", 0.0)
     unit_share = model.unit_shares_[index]
@@ -668,17 +699,12 @@ def _source_row(outcome, reference, label, source, index, model):
         "prob_sup": model.prob_superiority_,
         "decision": model.decision_,
         "m_k": diagnostic.get("m", np.nan),
-        "r_k": diagnostic.get("r", np.nan),
-        "rho_k": rho_k,
-        "rho_g": rho_g,
-        "rho_star": rho_star,
+        "inc_prob": diagnostic["inclusion_prob"],
+        "transport": diagnostic["transport"],
         "units": units,
         "precision": precision,
         "unit_share": unit_share,
         "precision_share": precision_share,
-        "M_total": model.M_,
-        "P_total": model.P_H_,
-        "eta": model.eta_,
         **_fit_info(model),
         "n_excluded_fit": model.n_excluded_fit_,
         "fallback": model.fallback_no_borrow_,
@@ -778,7 +804,7 @@ def _rps_rows(raw):
     ].copy()
 
 
-def _audit_plan(primary, second):
+def _audit_plan(primary, second, quick=False):
     """Choose 16 fixed cells and eight near-boundary primary fits."""
     selected = []
     for nC, frame in ((100, primary), (60, second)):
@@ -811,7 +837,7 @@ def _audit_plan(primary, second):
             picks.append(choice)
             pool = pool.drop(index=choice)
     boundary = candidates.loc[picks]
-    if len(boundary) != 8:
+    if len(boundary) != 8 and not quick:
         raise ValueError(
             "Primary raw results contain fewer than eight distinct rPS-UIP null "
             "fits with 0.92 <= prob_sup <= 0.98"
@@ -876,15 +902,15 @@ def _audit_one(spec, draws, tune):
     }
 
 
-def audit(out):
+def audit(out, quick=False):
     """Run 24 representative four-chain rPS-UIP convergence checks."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     primary = _read_raw(out / "psuipc_primary_raw.csv")
     second = _read_raw(out / "psuipc_second_cell_raw.csv")
-    plan = _audit_plan(primary, second)
-    draws = 1500
-    tune = 1500
+    plan = _audit_plan(primary, second, quick)
+    draws = 4000
+    tune = 2000
     rows = [_audit_one(spec, draws, tune) for spec in plan]
 
     # Keep all-scenario production exclusions and fallbacks in the same tidy file.
@@ -978,12 +1004,12 @@ def _strict_empirical_threshold(values, alpha=0.05):
     return cutoff
 
 
-def calibrated(out, jobs):
+def calibrated(out, jobs, quick=False):
     """Calibrate posterior-probability cutoffs and evaluate independent test fits."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     primary = _read_raw(out / "psuipc_primary_raw.csv")
-    reps = _env_int("PSUIPC_CALIBRATION_REPS", 1000)
+    reps = 2 if quick else _env_int("PSUIPC_CALIBRATION_REPS", 1000)
     draws = 1000
     tune = 1000
     tasks = [
@@ -992,7 +1018,7 @@ def calibrated(out, jobs):
         for regime in ("I", "moderate_drift")
         for rep in range(reps)
     ]
-    blocks = Parallel(n_jobs=jobs, verbose=5)(
+    blocks = Parallel(n_jobs=jobs, verbose=5, batch_size=_batch_size(len(tasks)))(
         delayed(_calibration_one)(outcome, regime, rep, draws, tune)
         for outcome, regime, rep in tasks
     )
@@ -1075,6 +1101,7 @@ def main():
         "primary",
         "second_cell",
         "mcmc_audit",
+        "separation_audit",
         "calibrated_oc",
         "sweep",
         "sensitivity",
@@ -1082,6 +1109,7 @@ def main():
     ]
     for mode in modes + ["all", "quick", "pilot", "ablation"]:
         parser.add_argument("--" + mode.replace("_", "-"), action="store_true")
+    parser.add_argument("--main", dest="primary", action="store_true")
     parser.add_argument("--calibration", dest="calibrated_oc", action="store_true")
     parser.add_argument("--application-rep", action="store_true")
     parser.add_argument("--out-dir", type=Path, default=RESULTS)
@@ -1118,10 +1146,12 @@ def main():
             representative_application(args.out_dir, args.data_path)
         elif mode == "application_rep":
             representative_application(args.out_dir, args.data_path)
+        elif mode == "separation_audit":
+            separation_audit(args)
         elif mode == "mcmc_audit":
-            audit(args.out_dir)
+            audit(args.out_dir, args.quick)
         elif mode == "calibrated_oc":
-            calibrated(args.out_dir, args.n_jobs)
+            calibrated(args.out_dir, args.n_jobs, args.quick)
         else:
             simulate(mode, args)
     if args.pilot:

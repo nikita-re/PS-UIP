@@ -7,3 +7,4 @@ scikit-learn>=1.2
 joblib>=1.2
 statsmodels>=0.14
 arviz>=0.16
+PyMuPDF>=1.22
